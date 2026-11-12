@@ -1,0 +1,143 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace af
+{
+
+const std::array<SettingInfo, sCount>& settingInfos()
+{
+    static const std::array<SettingInfo, sCount> infos {{
+        { "theme",       "Theme",         "Appearance", { "Midnight", "Aurora", "Ember", "Neon", "Mono", "Paper" }, 0 },
+        { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars" }, 0 },
+        { "glow",        "Glow",          "Appearance", { "Off", "On" }, 1 },
+        { "fps",         "Frame rate",    "Appearance", { "30 fps", "60 fps" }, 1 },
+
+        { "fft",         "Resolution",    "Spectrum",   { "2048", "4096", "8192" }, 1 },
+        { "channels",    "Channels",      "Spectrum",   { "Stereo", "Left / Right", "Mid / Side" }, 0 },
+        { "speed",       "Response",      "Spectrum",   { "Slow", "Medium", "Fast" }, 1 },
+        { "smooth",      "Smoothing",     "Spectrum",   { "Off", "1/6 oct", "1/3 oct" }, 1 },
+        { "tilt",        "Tilt",          "Spectrum",   { "Flat", "3 dB/oct", "4.5 dB/oct" }, 2 },
+        { "range",       "Range",         "Spectrum",   { "60 dB", "90 dB", "120 dB" }, 1 },
+        { "peakhold",    "Peak hold",     "Spectrum",   { "Off", "On" }, 1 },
+
+        { "autorotate",  "Drift",         "Stereo field", { "Off", "On" }, 1 },
+
+        { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Streaming", "-16 LUFS  Podcast", "-23 LUFS  Broadcast" }, 1 },
+        { "resetonplay", "Reset on play", "Loudness",   { "Off", "On" }, 0 },
+    }};
+    return infos;
+}
+
+} // namespace af
+
+//==============================================================================
+AnalysisFreqProcessor::AnalysisFreqProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+{
+    const auto& infos = af::settingInfos();
+    for (size_t i = 0; i < settings.size(); ++i)
+        settings[i].store (infos[i].defaultIndex);
+
+    meter.prepare (48000.0, 2);
+}
+
+void AnalysisFreqProcessor::setSetting (af::Setting s, int index) noexcept
+{
+    const int max = af::settingInfos()[(size_t) s].options.size() - 1;
+    settings[(size_t) s].store (juce::jlimit (0, max, index), std::memory_order_relaxed);
+}
+
+bool AnalysisFreqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto in = layouts.getMainInputChannelSet();
+    return in == layouts.getMainOutputChannelSet()
+        && (in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo());
+}
+
+void AnalysisFreqProcessor::prepareToPlay (double sampleRate, int)
+{
+    analysisRate.store (sampleRate);
+    meter.prepare (sampleRate, juce::jmax (1, getTotalNumInputChannels()));
+    wasPlaying = false;
+}
+
+void AnalysisFreqProcessor::analyse (const juce::AudioBuffer<float>& buffer) noexcept
+{
+    const int channels = juce::jmin (2, buffer.getNumChannels(), getTotalNumInputChannels());
+    const int n = buffer.getNumSamples();
+    if (channels <= 0 || n <= 0)
+        return;
+
+    if (getSetting (af::sResetOnPlay) != 0)
+    {
+        bool playing = false;
+        if (auto* head = getPlayHead())
+            if (auto position = head->getPosition())
+                playing = position->getIsPlaying();
+
+        if (playing && ! wasPlaying)
+            meter.requestReset();
+        wasPlaying = playing;
+    }
+
+    const float* in[2] = { buffer.getReadPointer (0), buffer.getReadPointer (channels > 1 ? 1 : 0) };
+    meter.process (in, channels, n);
+
+    // The spectrum / field analysis runs on the UI thread, and only while an editor is showing.
+    if (editorOpen.load (std::memory_order_relaxed))
+        fifo.push (in[0], in[1], n);
+}
+
+void AnalysisFreqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    analyse (buffer);   // audio passes through untouched
+}
+
+void AnalysisFreqProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    analyse (buffer);
+}
+
+//==============================================================================
+void AnalysisFreqProcessor::getStateInformation (juce::MemoryBlock& dest)
+{
+    juce::XmlElement xml ("AnalysisFreq");
+    const auto& infos = af::settingInfos();
+    for (size_t i = 0; i < settings.size(); ++i)
+        xml.setAttribute (infos[i].id, settings[i].load());
+
+    xml.setAttribute ("width", editorWidth);
+    xml.setAttribute ("height", editorHeight);
+    copyXmlToBinary (xml, dest);
+}
+
+void AnalysisFreqProcessor::setStateInformation (const void* data, int size)
+{
+    if (auto xml = getXmlFromBinary (data, size))
+    {
+        if (! xml->hasTagName ("AnalysisFreq"))
+            return;
+
+        const auto& infos = af::settingInfos();
+        for (size_t i = 0; i < settings.size(); ++i)
+            setSetting ((af::Setting) i, xml->getIntAttribute (infos[i].id, infos[i].defaultIndex));
+
+        editorWidth  = xml->getIntAttribute ("width", editorWidth);
+        editorHeight = xml->getIntAttribute ("height", editorHeight);
+        stateVersion.fetch_add (1);
+    }
+}
+
+juce::AudioProcessorEditor* AnalysisFreqProcessor::createEditor()
+{
+    return new AnalysisFreqEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new AnalysisFreqProcessor();
+}

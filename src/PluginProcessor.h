@@ -1,0 +1,84 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "dsp/LoudnessMeter.h"
+#include "dsp/SpectrumEngine.h"
+
+namespace af
+{
+
+/** View settings. These are deliberately not host parameters: an analyser has
+    nothing to automate, so they are simply saved with the plugin state. */
+enum Setting
+{
+    sTheme = 0, sStyle, sGlow, sFps,
+    sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold,
+    sAutoRotate,
+    sTarget, sResetOnPlay,
+    sCount
+};
+
+struct SettingInfo
+{
+    const char* id;
+    const char* label;
+    const char* section;
+    juce::StringArray options;
+    int defaultIndex;
+};
+
+const std::array<SettingInfo, sCount>& settingInfos();
+
+} // namespace af
+
+//==============================================================================
+class AnalysisFreqProcessor final : public juce::AudioProcessor
+{
+public:
+    AnalysisFreqProcessor();
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    using juce::AudioProcessor::processBlock;
+    using juce::AudioProcessor::processBlockBypassed;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override                         { return true; }
+
+    const juce::String getName() const override             { return "AnalysisFreq"; }
+    bool acceptsMidi() const override                       { return false; }
+    bool producesMidi() const override                      { return false; }
+    double getTailLengthSeconds() const override            { return 0.0; }
+
+    int getNumPrograms() override                           { return 1; }
+    int getCurrentProgram() override                        { return 0; }
+    void setCurrentProgram (int) override                   {}
+    const juce::String getProgramName (int) override        { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    //==============================================================================
+    int  getSetting (af::Setting s) const noexcept          { return settings[(size_t) s].load (std::memory_order_relaxed); }
+    void setSetting (af::Setting s, int index) noexcept;
+
+    af::LoudnessMeter meter;
+    af::AnalysisFifo fifo;
+
+    std::atomic<bool> editorOpen { false };
+    std::atomic<double> analysisRate { 48000.0 };
+    std::atomic<int> stateVersion { 0 };   // bumped when a host restores state
+    int editorWidth = 1040, editorHeight = 640;
+
+private:
+    void analyse (const juce::AudioBuffer<float>&) noexcept;
+
+    std::array<std::atomic<int>, af::sCount> settings;
+    bool wasPlaying = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AnalysisFreqProcessor)
+};

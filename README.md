@@ -1,1 +1,93 @@
 # AnalysisFreq
+
+A lightweight VST3 / AU metering plugin: spectrum, a 3D view of the stereo field, and the
+loudness numbers you need for mastering, in one window. Audio passes through untouched.
+
+![AnalysisFreq](docs/screenshot.png)
+
+## What it shows
+
+**Spectrum** – log-frequency analyser with peak hold. Stereo, Left / Right or Mid / Side;
+2048 – 8192 point FFT; adjustable response, 1/6 or 1/3 octave smoothing, tilt (flat, 3 or
+4.5 dB/oct) and range. Hover for frequency, musical note and level.
+
+**Stereo field (3D)** – one ridge per frequency band, bass at the front and air at the back.
+
+- *Where* a ridge sits, left to right, is where that band sits between the speakers.
+- Its *height* is the band's level.
+- Its *spread* is how decorrelated the band is: mono content is a needle, wide content a hill.
+- It turns to the warning colour when the band is *out of phase*.
+
+So a glance answers "is my low end mono?", "what is hanging off to one side?" and "which band
+will cancel in mono?". Drag to orbit, double-click to reset.
+
+**Loudness and levels**
+
+| Readout | Meaning |
+| --- | --- |
+| Momentary / Short term / Integrated | ITU-R BS.1770-4 / EBU R 128 loudness (400 ms, 3 s, gated programme), with the distance to your target |
+| Range | EBU Tech 3342 loudness range (LRA) |
+| True peak | Inter-sample peak (4x oversampled), held until reset; amber above -1 dBTP, red at 0 |
+| PLR | Peak-to-loudness ratio (true peak minus integrated) |
+| PSR | Peak-to-short-term ratio: how squashed the last three seconds are |
+| Correlation / Width | Phase correlation, side-to-total energy and left / right balance |
+
+Plus L / R true-peak bars and two minutes of loudness history against the target line.
+
+## Customising
+
+**Settings** (top right) – six themes (Midnight, Aurora, Ember, Neon, Mono, Paper), spectrum
+style (filled, line, bars), glow, frame rate, every analyser option above, field drift,
+loudness target (-9, -14, -16, -23 LUFS) and reset-on-play. The window is freely resizable.
+Everything is saved with the project.
+
+![Paper theme, Mid / Side](docs/screenshot-paper.png)
+
+## Performance
+
+- The audio thread only runs the loudness filters, the true-peak interpolator and a lock-free
+  copy: about 0.2 % of one core at 48 kHz stereo, no allocation, no locks. Gating uses
+  histograms, so memory is fixed however long the session runs.
+- FFTs run on the UI thread, and only while the window is open.
+- Drawing is plain vector graphics with no OpenGL context. Static grids are cached, numbers
+  repaint only when their text changes, and nothing repaints at all while the input is silent.
+
+## Building
+
+Requires CMake 3.22+ and a C++17 compiler (Xcode, Visual Studio 2022, or GCC / Clang).
+JUCE 8 is downloaded automatically.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+```
+
+The plugins end up in `build/AnalysisFreq_artefacts/Release/` (`VST3/`, and `AU/` on macOS;
+a standalone app is built too). Add `-DAF_COPY_AFTER_BUILD=ON` to install them into your user
+plugin folders as part of the build. For a universal macOS binary add
+`"-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"`.
+
+On Linux install the JUCE dependencies first:
+
+```sh
+sudo apt install libasound2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+                 libxcursor-dev libfreetype6-dev libfontconfig1-dev
+```
+
+Every push is also built for macOS, Windows and Linux by GitHub Actions; the plugins can be
+downloaded from the run's artifacts.
+
+### Tests
+
+`-DAF_BUILD_TESTS=ON` builds `AnalysisFreqTests`, which checks the meter against the EBU
+Tech 3341 / 3342 reference cases and can render the editor to a PNG with a synthetic mix:
+
+```sh
+AnalysisFreqTests                      # meter checks
+AnalysisFreqTests shot.png 3 2 1       # + snapshot: theme, spectrum style, channel mode
+```
+
+## Licence note
+
+AnalysisFreq is built on [JUCE](https://juce.com), which is dual-licensed (AGPLv3 or a
+commercial JUCE licence). Distributing binaries means complying with one of the two.
