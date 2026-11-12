@@ -1,7 +1,7 @@
 // DSP self-test and headless UI snapshot tool.
 //
-//   AnalysisFreqTests                 run the meter checks
-//   AnalysisFreqTests out.png [theme] [style] [channels] [settings] [width] [height] [field]
+//   FrequenSeeTests                 run the meter checks
+//   FrequenSeeTests out.png [theme] [style] [channels] [settings] [width] [height] [field]
 //                                     also render the editor with a test mix
 #include "PluginEditor.h"
 
@@ -132,7 +132,7 @@ struct TestMix
 
 bool renderSnapshot (const juce::StringArray& args)
 {
-    AnalysisFreqProcessor processor;
+    FrequenSeeProcessor processor;
     if (args.size() > 1) processor.setSetting (af::sTheme, args[1].getIntValue());
     if (args.size() > 2) processor.setSetting (af::sStyle, args[2].getIntValue());
     if (args.size() > 3) processor.setSetting (af::sChannels, args[3].getIntValue());
@@ -142,7 +142,7 @@ bool renderSnapshot (const juce::StringArray& args)
     processor.prepareToPlay (fs, 480);
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
-    auto* view = dynamic_cast<AnalysisFreqEditor*> (editor.get());
+    auto* view = dynamic_cast<FrequenSeeEditor*> (editor.get());
     if (args.size() > 4 && args[4].getIntValue() != 0)
         view->setSettingsVisible (true);
     if (args.size() > 6)

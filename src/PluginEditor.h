@@ -41,7 +41,7 @@ private:
 class SettingsPanel final : public juce::Component
 {
 public:
-    SettingsPanel (Ui& u, AnalysisFreqProcessor& p);
+    SettingsPanel (Ui& u, FrequenSeeProcessor& p);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -62,7 +62,7 @@ private:
     int rowAt (juce::Point<int>) const;
 
     Ui& ui;
-    AnalysisFreqProcessor& processor;
+    FrequenSeeProcessor& processor;
     std::vector<Row> rows;
     int hovered = -1;
 };
@@ -70,12 +70,12 @@ private:
 } // namespace af
 
 //==============================================================================
-class AnalysisFreqEditor final : public juce::AudioProcessorEditor,
+class FrequenSeeEditor final : public juce::AudioProcessorEditor,
                                  private juce::Timer
 {
 public:
-    explicit AnalysisFreqEditor (AnalysisFreqProcessor&);
-    ~AnalysisFreqEditor() override;
+    explicit FrequenSeeEditor (FrequenSeeProcessor&);
+    ~FrequenSeeEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -88,7 +88,7 @@ private:
     void timerCallback() override;
     void applySettings();
 
-    AnalysisFreqProcessor& processor;
+    FrequenSeeProcessor& processor;
     af::Ui ui;
     juce::LookAndFeel_V4 lookAndFeel;
 
@@ -104,5 +104,5 @@ private:
     int frame = 0, slowDivider = 6, seenStateVersion = -1;
     bool frozen = false;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AnalysisFreqEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FrequenSeeEditor)
 };

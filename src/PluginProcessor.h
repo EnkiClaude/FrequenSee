@@ -32,10 +32,10 @@ const std::array<SettingInfo, sCount>& settingInfos();
 } // namespace af
 
 //==============================================================================
-class AnalysisFreqProcessor final : public juce::AudioProcessor
+class FrequenSeeProcessor final : public juce::AudioProcessor
 {
 public:
-    AnalysisFreqProcessor();
+    FrequenSeeProcessor();
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -48,7 +48,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override                         { return true; }
 
-    const juce::String getName() const override             { return "AnalysisFreq"; }
+    const juce::String getName() const override             { return "FrequenSee"; }
     bool acceptsMidi() const override                       { return false; }
     bool producesMidi() const override                      { return false; }
     double getTailLengthSeconds() const override            { return 0.0; }
@@ -80,5 +80,5 @@ private:
     std::array<std::atomic<int>, af::sCount> settings;
     bool wasPlaying = false;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AnalysisFreqProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FrequenSeeProcessor)
 };

@@ -5,7 +5,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-project(AnalysisFreq VERSION 1.0.0 LANGUAGES C CXX)
+project(FrequenSee VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,12 +32,12 @@ if(APPLE)
     list(APPEND AF_FORMATS AU)
 endif()
 
-juce_add_plugin(AnalysisFreq
-    PRODUCT_NAME "AnalysisFreq"
+juce_add_plugin(FrequenSee
+    PRODUCT_NAME "FrequenSee"
     COMPANY_NAME "EnkiClaude"
-    BUNDLE_ID "com.enkiclaude.analysisfreq"
+    BUNDLE_ID "com.enkiclaude.frequensee"
     PLUGIN_MANUFACTURER_CODE Enki
-    PLUGIN_CODE Afrq
+    PLUGIN_CODE Frsy
     FORMATS ${AF_FORMATS}
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
@@ -52,8 +52,8 @@ set(AF_SOURCES
     src/PluginProcessor.cpp
     src/PluginEditor.cpp)
 
-target_sources(AnalysisFreq PRIVATE ${AF_SOURCES})
-target_include_directories(AnalysisFreq PRIVATE src)
+target_sources(FrequenSee PRIVATE ${AF_SOURCES})
+target_include_directories(FrequenSee PRIVATE src)
 
 set(AF_DEFINITIONS
     JUCE_WEB_BROWSER=0
@@ -63,9 +63,9 @@ set(AF_DEFINITIONS
     JUCE_REPORT_APP_USAGE=0
     JUCE_MODAL_LOOPS_PERMITTED=0)
 
-target_compile_definitions(AnalysisFreq PUBLIC ${AF_DEFINITIONS})
+target_compile_definitions(FrequenSee PUBLIC ${AF_DEFINITIONS})
 
-target_link_libraries(AnalysisFreq
+target_link_libraries(FrequenSee
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
@@ -75,11 +75,11 @@ target_link_libraries(AnalysisFreq
         juce::juce_recommended_warning_flags)
 
 if(AF_BUILD_TESTS)
-    juce_add_console_app(AnalysisFreqTests PRODUCT_NAME "AnalysisFreqTests")
-    target_sources(AnalysisFreqTests PRIVATE ${AF_SOURCES} tests/Tests.cpp)
-    target_include_directories(AnalysisFreqTests PRIVATE src)
-    target_compile_definitions(AnalysisFreqTests PRIVATE ${AF_DEFINITIONS} AF_TEST_BUILD=1)
-    target_link_libraries(AnalysisFreqTests PRIVATE
+    juce_add_console_app(FrequenSeeTests PRODUCT_NAME "FrequenSeeTests")
+    target_sources(FrequenSeeTests PRIVATE ${AF_SOURCES} tests/Tests.cpp)
+    target_include_directories(FrequenSeeTests PRIVATE src)
+    target_compile_definitions(FrequenSeeTests PRIVATE ${AF_DEFINITIONS} AF_TEST_BUILD=1)
+    target_link_libraries(FrequenSeeTests PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
         juce::juce_recommended_config_flags)

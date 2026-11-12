@@ -15,15 +15,15 @@ jobs:
         include:
           - name: macOS (VST3 + AU, universal)
             os: macos-latest
-            artifact: AnalysisFreq-macOS
+            artifact: FrequenSee-macOS
             cmake_args: -G Ninja "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
           - name: Windows (VST3)
             os: windows-latest
-            artifact: AnalysisFreq-Windows
+            artifact: FrequenSee-Windows
             cmake_args: ""
           - name: Linux (VST3)
             os: ubuntu-22.04
-            artifact: AnalysisFreq-Linux
+            artifact: FrequenSee-Linux
             cmake_args: -G Ninja
 
     steps:
@@ -49,15 +49,15 @@ jobs:
       - name: Meter self-test
         shell: bash
         run: |
-          exe=$(find build/AnalysisFreqTests_artefacts -type f \( -name AnalysisFreqTests -o -name AnalysisFreqTests.exe \) | head -n 1)
+          exe=$(find build/FrequenSeeTests_artefacts -type f \( -name FrequenSeeTests -o -name FrequenSeeTests.exe \) | head -n 1)
           if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$exe"; else "$exe"; fi
 
       - name: Collect plugins
         shell: bash
         run: |
           mkdir dist
-          cp -R build/AnalysisFreq_artefacts/Release/VST3/AnalysisFreq.vst3 dist/
-          if [ -d build/AnalysisFreq_artefacts/Release/AU ]; then cp -R build/AnalysisFreq_artefacts/Release/AU/AnalysisFreq.component dist/; fi
+          cp -R build/FrequenSee_artefacts/Release/VST3/FrequenSee.vst3 dist/
+          if [ -d build/FrequenSee_artefacts/Release/AU ]; then cp -R build/FrequenSee_artefacts/Release/AU/FrequenSee.component dist/; fi
 
       - uses: actions/upload-artifact@v4
         with:

@@ -32,7 +32,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
 } // namespace af
 
 //==============================================================================
-AnalysisFreqProcessor::AnalysisFreqProcessor()
+FrequenSeeProcessor::FrequenSeeProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
@@ -44,27 +44,27 @@ AnalysisFreqProcessor::AnalysisFreqProcessor()
     meter.prepare (48000.0, 2);
 }
 
-void AnalysisFreqProcessor::setSetting (af::Setting s, int index) noexcept
+void FrequenSeeProcessor::setSetting (af::Setting s, int index) noexcept
 {
     const int max = af::settingInfos()[(size_t) s].options.size() - 1;
     settings[(size_t) s].store (juce::jlimit (0, max, index), std::memory_order_relaxed);
 }
 
-bool AnalysisFreqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool FrequenSeeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto in = layouts.getMainInputChannelSet();
     return in == layouts.getMainOutputChannelSet()
         && (in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo());
 }
 
-void AnalysisFreqProcessor::prepareToPlay (double sampleRate, int)
+void FrequenSeeProcessor::prepareToPlay (double sampleRate, int)
 {
     analysisRate.store (sampleRate);
     meter.prepare (sampleRate, juce::jmax (1, getTotalNumInputChannels()));
     wasPlaying = false;
 }
 
-void AnalysisFreqProcessor::analyse (const juce::AudioBuffer<float>& buffer) noexcept
+void FrequenSeeProcessor::analyse (const juce::AudioBuffer<float>& buffer) noexcept
 {
     const int channels = juce::jmin (2, buffer.getNumChannels(), getTotalNumInputChannels());
     const int n = buffer.getNumSamples();
@@ -91,22 +91,22 @@ void AnalysisFreqProcessor::analyse (const juce::AudioBuffer<float>& buffer) noe
         fifo.push (in[0], in[1], n);
 }
 
-void AnalysisFreqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void FrequenSeeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
     analyse (buffer);   // audio passes through untouched
 }
 
-void AnalysisFreqProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void FrequenSeeProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
     analyse (buffer);
 }
 
 //==============================================================================
-void AnalysisFreqProcessor::getStateInformation (juce::MemoryBlock& dest)
+void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    juce::XmlElement xml ("AnalysisFreq");
+    juce::XmlElement xml ("FrequenSee");
     const auto& infos = af::settingInfos();
     for (size_t i = 0; i < settings.size(); ++i)
         xml.setAttribute (infos[i].id, settings[i].load());
@@ -116,11 +116,11 @@ void AnalysisFreqProcessor::getStateInformation (juce::MemoryBlock& dest)
     copyXmlToBinary (xml, dest);
 }
 
-void AnalysisFreqProcessor::setStateInformation (const void* data, int size)
+void FrequenSeeProcessor::setStateInformation (const void* data, int size)
 {
     if (auto xml = getXmlFromBinary (data, size))
     {
-        if (! xml->hasTagName ("AnalysisFreq"))
+        if (! xml->hasTagName ("FrequenSee"))
             return;
 
         const auto& infos = af::settingInfos();
@@ -133,12 +133,12 @@ void AnalysisFreqProcessor::setStateInformation (const void* data, int size)
     }
 }
 
-juce::AudioProcessorEditor* AnalysisFreqProcessor::createEditor()
+juce::AudioProcessorEditor* FrequenSeeProcessor::createEditor()
 {
-    return new AnalysisFreqEditor (*this);
+    return new FrequenSeeEditor (*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new AnalysisFreqProcessor();
+    return new FrequenSeeProcessor();
 }

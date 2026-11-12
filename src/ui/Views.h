@@ -413,7 +413,6 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto& t = ui.theme;
-        const auto& e = ui.engine;
         const auto panel = drawPanel (g, getLocalBounds(), t);
         drawTitle (g, panel, t, "STEREO FIELD");
 

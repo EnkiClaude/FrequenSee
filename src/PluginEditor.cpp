@@ -3,7 +3,7 @@
 namespace af
 {
 
-SettingsPanel::SettingsPanel (Ui& u, AnalysisFreqProcessor& p) : ui (u), processor (p)
+SettingsPanel::SettingsPanel (Ui& u, FrequenSeeProcessor& p) : ui (u), processor (p)
 {
     setOpaque (true);
 
@@ -150,7 +150,7 @@ namespace
 constexpr int headerHeight = 40, statsHeight = 76, settingsWidth = 250;
 }
 
-AnalysisFreqEditor::AnalysisFreqEditor (AnalysisFreqProcessor& p)
+FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p)
     : AudioProcessorEditor (&p),
       processor (p),
       field (ui, p.meter),
@@ -191,14 +191,14 @@ AnalysisFreqEditor::AnalysisFreqEditor (AnalysisFreqProcessor& p)
     lastTime = juce::Time::getMillisecondCounterHiRes();
 }
 
-AnalysisFreqEditor::~AnalysisFreqEditor()
+FrequenSeeEditor::~FrequenSeeEditor()
 {
     stopTimer();
     processor.editorOpen.store (false);
     setLookAndFeel (nullptr);
 }
 
-void AnalysisFreqEditor::applySettings()
+void FrequenSeeEditor::applySettings()
 {
     using namespace af;
     seenStateVersion = processor.stateVersion.load();
@@ -239,7 +239,7 @@ void AnalysisFreqEditor::applySettings()
     repaint();
 }
 
-void AnalysisFreqEditor::setSettingsVisible (bool show)
+void FrequenSeeEditor::setSettingsVisible (bool show)
 {
     settingsPanel.setVisible (show);
     settingsButton.setActive (show);
@@ -247,7 +247,7 @@ void AnalysisFreqEditor::setSettingsVisible (bool show)
         settingsPanel.toFront (false);
 }
 
-void AnalysisFreqEditor::timerCallback()
+void FrequenSeeEditor::timerCallback()
 {
     const double now = juce::Time::getMillisecondCounterHiRes();
     const float dt = (float) juce::jlimit (0.001, 0.1, (now - lastTime) * 0.001);
@@ -255,7 +255,7 @@ void AnalysisFreqEditor::timerCallback()
     advanceFrame (dt);
 }
 
-void AnalysisFreqEditor::advanceFrame (float dt)
+void FrequenSeeEditor::advanceFrame (float dt)
 {
     if (processor.stateVersion.load() != seenStateVersion)
         applySettings();
@@ -277,7 +277,7 @@ void AnalysisFreqEditor::advanceFrame (float dt)
     }
 }
 
-void AnalysisFreqEditor::paint (juce::Graphics& g)
+void FrequenSeeEditor::paint (juce::Graphics& g)
 {
     const auto& t = ui.theme;
     g.fillAll (t.bg);
@@ -285,12 +285,12 @@ void AnalysisFreqEditor::paint (juce::Graphics& g)
     auto header = getLocalBounds().removeFromTop (headerHeight).reduced (18, 0);
     g.setFont (af::uiFont (13.0f, true).withExtraKerningFactor (0.22f));
     g.setColour (t.text);
-    g.drawText ("ANALYSIS", header.removeFromLeft (92), juce::Justification::centredLeft, false);
+    g.drawText ("FREQUEN", header.removeFromLeft (80), juce::Justification::centredLeft, false);
     g.setColour (t.a);
-    g.drawText ("FREQ", header.removeFromLeft (60), juce::Justification::centredLeft, false);
+    g.drawText ("SEE", header.removeFromLeft (60), juce::Justification::centredLeft, false);
 }
 
-void AnalysisFreqEditor::resized()
+void FrequenSeeEditor::resized()
 {
     processor.editorWidth = getWidth();
     processor.editorHeight = getHeight();

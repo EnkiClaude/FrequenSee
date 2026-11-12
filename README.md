@@ -1,9 +1,9 @@
-# AnalysisFreq
+# FrequenSee
 
 A lightweight VST3 / AU metering plugin: spectrum, a 3D view of the stereo field, and the
 loudness numbers you need for mastering, in one window. Audio passes through untouched.
 
-![AnalysisFreq](docs/screenshot.png)
+![FrequenSee](docs/screenshot.png)
 
 ## What it shows
 
@@ -71,7 +71,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ```
 
-The plugins end up in `build/AnalysisFreq_artefacts/Release/` (`VST3/`, and `AU/` on macOS;
+The plugins end up in `build/FrequenSee_artefacts/Release/` (`VST3/`, and `AU/` on macOS;
 a standalone app is built too). Add `-DAF_COPY_AFTER_BUILD=ON` to install them into your user
 plugin folders as part of the build. For a universal macOS binary add
 `"-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"`.
@@ -88,16 +88,16 @@ downloaded from the run's artifacts.
 
 ### Tests
 
-`-DAF_BUILD_TESTS=ON` builds `AnalysisFreqTests`, which checks the meter against the EBU
+`-DAF_BUILD_TESTS=ON` builds `FrequenSeeTests`, which checks the meter against the EBU
 Tech 3341 / 3342 reference cases and can render the editor to a PNG with a synthetic mix:
 
 ```sh
-AnalysisFreqTests                      # meter checks
-AnalysisFreqTests shot.png 3 2 1 0 1040 640 2   # + snapshot: theme, spectrum style,
+FrequenSeeTests                      # meter checks
+FrequenSeeTests shot.png 3 2 1 0 1040 640 2   # + snapshot: theme, spectrum style,
                                                 # channels, settings open, width, height, field style
 ```
 
 ## Licence note
 
-AnalysisFreq is built on [JUCE](https://juce.com), which is dual-licensed (AGPLv3 or a
+FrequenSee is built on [JUCE](https://juce.com), which is dual-licensed (AGPLv3 or a
 commercial JUCE licence). Distributing binaries means complying with one of the two.
