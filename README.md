@@ -36,9 +36,18 @@ Plus L / R true-peak bars and two minutes of loudness history against the target
 
 ## Customising
 
-**Settings** (top right) – six themes (Midnight, Aurora, Ember, Neon, Mono, Paper), spectrum
-style (filled, line, bars), glow, frame rate, every analyser option above, field drift,
-loudness target (-9, -14, -16, -23 LUFS) and reset-on-play. The window is freely resizable.
+**Settings** (top right):
+
+- six themes: Midnight, Aurora, Ember, Neon, Mono, Paper
+- six spectrum styles: Filled, Line, Bars, Segments, Mirror (level grows out from a centre
+  line; with two channels one takes each half) and Stems
+- four stereo-field styles: Ridges, Mesh (see-through wireframe), Pins (a dot per band on a
+  bar as wide as the band) and Arcs (listener at the front, bass close, air far away)
+- glow, frame rate, every analyser option above, field drift, loudness target
+  (-9, -14, -16, -23 LUFS) and reset-on-play
+
+![Styles](docs/styles.png)
+ The window is freely resizable.
 Everything is saved with the project.
 
 ![Paper theme, Mid / Side](docs/screenshot-paper.png)
@@ -84,7 +93,8 @@ Tech 3341 / 3342 reference cases and can render the editor to a PNG with a synth
 
 ```sh
 AnalysisFreqTests                      # meter checks
-AnalysisFreqTests shot.png 3 2 1       # + snapshot: theme, spectrum style, channel mode
+AnalysisFreqTests shot.png 3 2 1 0 1040 640 2   # + snapshot: theme, spectrum style,
+                                                # channels, settings open, width, height, field style
 ```
 
 ## Licence note

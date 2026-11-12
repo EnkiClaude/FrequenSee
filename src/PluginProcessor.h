@@ -13,7 +13,7 @@ enum Setting
 {
     sTheme = 0, sStyle, sGlow, sFps,
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold,
-    sAutoRotate,
+    sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
     sCount
 };

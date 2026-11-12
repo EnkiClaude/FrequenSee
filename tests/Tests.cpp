@@ -1,7 +1,7 @@
 // DSP self-test and headless UI snapshot tool.
 //
 //   AnalysisFreqTests                 run the meter checks
-//   AnalysisFreqTests out.png [theme] [style] [channels] [settings]
+//   AnalysisFreqTests out.png [theme] [style] [channels] [settings] [width] [height] [field]
 //                                     also render the editor with a test mix
 #include "PluginEditor.h"
 
@@ -136,6 +136,7 @@ bool renderSnapshot (const juce::StringArray& args)
     if (args.size() > 1) processor.setSetting (af::sTheme, args[1].getIntValue());
     if (args.size() > 2) processor.setSetting (af::sStyle, args[2].getIntValue());
     if (args.size() > 3) processor.setSetting (af::sChannels, args[3].getIntValue());
+    if (args.size() > 7) processor.setSetting (af::sFieldStyle, args[7].getIntValue());
 
     processor.setPlayConfigDetails (2, 2, fs, 480);
     processor.prepareToPlay (fs, 480);

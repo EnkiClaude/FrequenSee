@@ -206,6 +206,7 @@ void AnalysisFreqEditor::applySettings()
 
     ui.theme   = themeFor (get (sTheme));
     ui.style   = get (sStyle);
+    ui.fieldStyle = get (sFieldStyle);
     ui.glow    = get (sGlow) != 0;
     ui.drift   = get (sAutoRotate) != 0;
     ui.rangeDb = std::array<float, 3> { 60.0f, 90.0f, 120.0f }[(size_t) get (sRange)];

@@ -8,7 +8,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
 {
     static const std::array<SettingInfo, sCount> infos {{
         { "theme",       "Theme",         "Appearance", { "Midnight", "Aurora", "Ember", "Neon", "Mono", "Paper" }, 0 },
-        { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars" }, 0 },
+        { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars", "Segments", "Mirror", "Stems" }, 0 },
         { "glow",        "Glow",          "Appearance", { "Off", "On" }, 1 },
         { "fps",         "Frame rate",    "Appearance", { "30 fps", "60 fps" }, 1 },
 
@@ -20,6 +20,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "range",       "Range",         "Spectrum",   { "60 dB", "90 dB", "120 dB" }, 1 },
         { "peakhold",    "Peak hold",     "Spectrum",   { "Off", "On" }, 1 },
 
+        { "fieldstyle",  "Style",         "Stereo field", { "Ridges", "Mesh", "Pins", "Arcs" }, 0 },
         { "autorotate",  "Drift",         "Stereo field", { "Off", "On" }, 1 },
 
         { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Streaming", "-16 LUFS  Podcast", "-23 LUFS  Broadcast" }, 1 },

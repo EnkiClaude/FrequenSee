@@ -36,53 +36,48 @@ public:
 
             const juce::ColourGradient sweep (t.a, plot.getX(), 0.0f, t.b, plot.getRight(), 0.0f, false);
 
-            if (ui.style == 2)
+            const juce::ColourGradient solidA (t.a, 0.0f, 0.0f, t.a, 1.0f, 0.0f, false);
+            const juce::ColourGradient solidB (t.b, 0.0f, 0.0f, t.b, 1.0f, 0.0f, false);
+
+            switch (ui.style)
             {
-                drawBars (g, plot, e.curveA, two ? juce::ColourGradient (t.a, 0, 0, t.a, 1, 0, false) : sweep, 0.9f);
-                if (two)
-                    drawBars (g, plot, e.curveB, juce::ColourGradient (t.b, 0, 0, t.b, 1, 0, false), 0.55f);
-            }
-            else
-            {
-                buildCurve (curve, plot, e.curveA);
+                case 2:   // bars
+                    drawBars (g, plot, e.curveA, two ? solidA : sweep, 0.9f, 4);
+                    if (two)
+                        drawBars (g, plot, e.curveB, solidB, 0.55f, 4);
+                    break;
 
-                if (ui.style == 0)
+                case 3:   // segments: bars seen through a row of slots
                 {
-                    juce::Path fill (curve);
-                    fill.lineTo (plot.getRight(), plot.getBottom() + 4.0f);
-                    fill.lineTo (plot.getX(), plot.getBottom() + 4.0f);
-                    fill.closeSubPath();
+                    juce::Graphics::ScopedSaveState slots (g);
+                    juce::RectangleList<int> list;
+                    const int pitch = juce::jmax (4, juce::roundToInt (plot.getHeight() / 36.0f));
+                    for (int y = (int) plot.getBottom() - pitch; y > (int) plot.getY() - pitch; y -= pitch)
+                        list.addWithoutMerging ({ (int) plot.getX(), y + 1, (int) plot.getWidth() + 1, pitch - 2 });
+                    g.reduceClipRegion (list);
 
-                    if (two) g.setColour (t.a.withAlpha (0.20f));
-                    else     g.setGradientFill (faded (sweep, 0.30f));
-                    g.fillPath (fill);
-
-                    // fade the fill out towards the floor
-                    g.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plot.getY() + plot.getHeight() * 0.25f,
-                                                             t.panel.withAlpha (0.9f), 0.0f, plot.getBottom(), false));
-                    g.fillPath (fill);
+                    drawBars (g, plot, e.curveA, two ? solidA : sweep, 0.95f, 5);
+                    if (two)
+                        drawBars (g, plot, e.curveB, solidB, 0.6f, 5);
+                    break;
                 }
 
-                if (two)
-                {
-                    buildCurve (curveB, plot, e.curveB);
-                    g.setColour (t.b.withAlpha (0.9f));
-                    g.strokePath (curveB, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
-                }
+                case 4:   // mirror
+                    drawMirror (g, plot, two, sweep);
+                    break;
 
-                if (ui.glow)
-                {
-                    if (two) g.setColour (t.a.withAlpha (0.13f));
-                    else     g.setGradientFill (faded (sweep, 0.13f));
-                    g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
-                }
+                case 5:   // stems
+                    drawStems (g, plot, e.curveA, two ? solidA : sweep, 0.0f);
+                    if (two)
+                        drawStems (g, plot, e.curveB, solidB, 0.5f);
+                    break;
 
-                if (two) g.setColour (t.a);
-                else     g.setGradientFill (sweep);
-                g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved));
+                default:  // filled / line
+                    drawCurves (g, plot, two, sweep);
+                    break;
             }
 
-            if (showPeaks)
+            if (showPeaks && ui.style != 4)
             {
                 buildCurve (curveB, plot, e.peakA);
                 g.setColour (t.text.withAlpha (0.28f));
@@ -140,10 +135,135 @@ private:
         p.lineTo (px, py);
     }
 
-    void drawBars (juce::Graphics& g, juce::Rectangle<float> plot, const float* db,
-                   juce::ColourGradient fill, float alpha) const
+    void drawCurves (juce::Graphics& g, juce::Rectangle<float> plot, bool two, const juce::ColourGradient& sweep)
     {
-        constexpr int group = 4, bars = SpectrumEngine::numPoints / group;
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+        buildCurve (curve, plot, e.curveA);
+
+        if (ui.style == 0)
+        {
+            juce::Path fill (curve);
+            fill.lineTo (plot.getRight(), plot.getBottom() + 4.0f);
+            fill.lineTo (plot.getX(), plot.getBottom() + 4.0f);
+            fill.closeSubPath();
+
+            if (two) g.setColour (t.a.withAlpha (0.20f));
+            else     g.setGradientFill (faded (sweep, 0.30f));
+            g.fillPath (fill);
+
+            // fade the fill out towards the floor
+            g.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plot.getY() + plot.getHeight() * 0.25f,
+                                                     t.panel.withAlpha (0.9f), 0.0f, plot.getBottom(), false));
+            g.fillPath (fill);
+        }
+
+        if (two)
+        {
+            buildCurve (curveB, plot, e.curveB);
+            g.setColour (t.b.withAlpha (0.9f));
+            g.strokePath (curveB, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+        }
+
+        if (ui.glow)
+        {
+            if (two) g.setColour (t.a.withAlpha (0.13f));
+            else     g.setGradientFill (faded (sweep, 0.13f));
+            g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
+        }
+
+        if (two) g.setColour (t.a);
+        else     g.setGradientFill (sweep);
+        g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved));
+    }
+
+    /** Level grows outwards from a centre line. With two channels the first
+        takes the upper half and the second the lower half. */
+    void drawMirror (juce::Graphics& g, juce::Rectangle<float> plot, bool two, const juce::ColourGradient& sweep)
+    {
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+        const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f - 2.0f;
+        const float dx = plot.getWidth() / (float) (SpectrumEngine::numPoints - 1);
+
+        auto build = [&] (juce::Path& p, const float* db, float direction)
+        {
+            p.clear();
+            float px = plot.getX(), py = cy;
+            p.startNewSubPath (px, py);
+            for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+            {
+                const float x = plot.getX() + dx * (float) i;
+                const float y = cy - direction * half * juce::jlimit (0.0f, 1.0f, 1.0f + db[i] / ui.rangeDb);
+                p.quadraticTo (px, py, (px + x) * 0.5f, (py + y) * 0.5f);
+                px = x; py = y;
+            }
+            p.lineTo (px, py);
+            p.lineTo (plot.getRight(), cy);
+        };
+
+        build (curve, e.curveA, 1.0f);
+        build (curveB, two ? e.curveB : e.curveA, -1.0f);
+
+        auto draw = [&] (const juce::Path& p, juce::Colour solid, bool useSolid)
+        {
+            if (useSolid) g.setColour (solid.withAlpha (0.22f)); else g.setGradientFill (faded (sweep, 0.26f));
+            g.fillPath (p);
+            if (ui.glow)
+            {
+                if (useSolid) g.setColour (solid.withAlpha (0.13f)); else g.setGradientFill (faded (sweep, 0.13f));
+                g.strokePath (p, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
+            }
+            if (useSolid) g.setColour (solid); else g.setGradientFill (sweep);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+        };
+
+        draw (curve, t.a, two);
+        draw (curveB, t.b, two);
+
+        g.setColour (t.panel);
+        g.fillRect (plot.getX(), cy - 1.0f, plot.getWidth(), 2.0f);
+    }
+
+    void drawStems (juce::Graphics& g, juce::Rectangle<float> plot, const float* db,
+                    juce::ColourGradient fill, float offset) const
+    {
+        constexpr int group = 3, stems = SpectrumEngine::numPoints / group;
+        const float w = plot.getWidth() / (float) stems;
+        juce::Path lines, dots;
+
+        for (int b = 0; b < stems; ++b)
+        {
+            float v = db[b * group];
+            for (int j = 1; j < group; ++j)
+                v = juce::jmax (v, db[b * group + j]);
+
+            const float y = yForDb (plot, v);
+            if (y > plot.getBottom() - 1.0f)
+                continue;
+
+            const float x = plot.getX() + w * ((float) b + 0.25f + offset);
+            lines.addRectangle (x - 0.5f, y, 1.0f, plot.getBottom() - y);
+            dots.addEllipse (x - 2.5f, y - 2.5f, 5.0f, 5.0f);
+        }
+
+        fill.point1 = { plot.getX(), 0.0f };
+        fill.point2 = { plot.getRight(), 0.0f };
+        g.setGradientFill (faded (fill, 0.4f));
+        g.fillPath (lines);
+        if (ui.glow)
+        {
+            g.setGradientFill (faded (fill, 0.18f));
+            g.strokePath (dots, juce::PathStrokeType (4.0f));
+        }
+        g.setGradientFill (fill);
+        g.fillPath (dots);
+    }
+
+    void drawBars (juce::Graphics& g, juce::Rectangle<float> plot, const float* db,
+                   juce::ColourGradient fill, float alpha, int group) const
+    {
+        const int bars = SpectrumEngine::numPoints / group;
         const float w = plot.getWidth() / (float) bars;
         juce::Path p;
 
@@ -191,9 +311,11 @@ private:
         g.setColour (t.text.withAlpha (0.25f));
         g.drawVerticalLine (juce::roundToInt (hover.x), plot.getY(), plot.getBottom());
 
-        const float y = yForDb (plot, db);
-        g.setColour (t.text);
-        g.fillEllipse (hover.x - 3.0f, y - 3.0f, 6.0f, 6.0f);
+        if (ui.style != 4)
+        {
+            g.setColour (t.text);
+            g.fillEllipse (hover.x - 3.0f, yForDb (plot, db) - 3.0f, 6.0f, 6.0f);
+        }
 
         const juce::String text = formatFrequency (hz) + "   " + noteName (hz) + "   "
                                 + (db < -ui.rangeDb - 10.0f ? juce::String ("--") : juce::String (db, 1) + " dB");
@@ -253,7 +375,7 @@ private:
         }
 
         const float step = ui.rangeDb / 5.0f;
-        for (int i = 0; i <= 5; ++i)
+        for (int i = 0; i <= 5 && ui.style != 4; ++i)
         {
             const float db = -step * (float) i;
             const float y = std::round (yForDb (plot, db));
@@ -273,10 +395,10 @@ private:
 };
 
 //==============================================================================
-/** The stereo field in 3D: one ridge per frequency band (bass at the front,
-    air at the back). A ridge sits where that band sits between the speakers,
-    rises with its level, spreads as the band decorrelates and changes colour
-    when it goes out of phase. Drag to orbit, double-click to reset. */
+/** The stereo field in 3D, one shape per frequency band. Whatever the style, a
+    band sits where it sits between the speakers, rises with its level, spreads
+    as it decorrelates and changes colour when it goes out of phase.
+    Drag to orbit, double-click to reset. */
 class FieldView final : public juce::Component
 {
 public:
@@ -324,83 +446,14 @@ public:
             juce::Graphics::ScopedSaveState clip (g);
             g.reduceClipRegion (area.toNearestInt());
 
-            // floor
-            juce::Path floor;
-            floor.startNewSubPath (project (-1.0f, 0.0f, -1.0f));
-            floor.lineTo (project (1.0f, 0.0f, -1.0f));
-            floor.lineTo (project (1.0f, 0.0f, 1.0f));
-            floor.lineTo (project (-1.0f, 0.0f, 1.0f));
-            floor.closeSubPath();
-            floor.startNewSubPath (project (0.0f, 0.0f, -1.0f));
-            floor.lineTo (project (0.0f, 0.0f, 1.0f));
-            g.setColour (t.line.withAlpha (0.8f));
-            g.strokePath (floor, juce::PathStrokeType (1.0f));
+            computeBands();
 
-            constexpr int bands = SpectrumEngine::numBands;
-            constexpr int steps = 48;
-            juce::Path ridge;
-
-            for (int b = bands - 1; b >= 0; --b)   // painter's order: far to near
+            switch (ui.fieldStyle)
             {
-                const float z = -1.0f + 2.0f * (float) b / (float) (bands - 1);
-                const float level = e.bandLevel[b];
-                const float mix = (float) b / (float) (bands - 1);
-                const float corr = e.bandCorr[b];
-
-                auto colour = t.a.interpolatedWith (t.b, mix);
-                if (corr < 0.0f)
-                    colour = colour.interpolatedWith (t.hot, juce::jmin (1.0f, -corr * 1.5f));
-
-                const float height = std::pow (level, 1.8f) * 0.8f;
-
-                if (height < 0.004f)
-                {
-                    g.setColour (colour.withAlpha (0.16f));
-                    g.drawLine ({ project (-1.0f, 0.0f, z), project (1.0f, 0.0f, z) }, 1.0f);
-                    continue;
-                }
-
-                const float pan = e.bandPan[b];
-                const float spread = juce::jlimit (0.0f, 1.0f, (1.0f - corr) * 0.5f) * (1.0f - std::abs (pan));
-                const float sigma = 0.05f + 0.5f * spread;
-                const float mid = pan * 0.88f;
-                const float inv = 1.0f / (sigma * sigma * 2.0f);
-
-                ridge.clear();
-                for (int j = 0; j <= steps; ++j)
-                {
-                    const float x = -1.0f + 2.0f * (float) j / (float) steps;
-                    const float y = height * std::exp (-(x - mid) * (x - mid) * inv);
-                    const auto p = project (x, y, z);
-                    if (j == 0) ridge.startNewSubPath (p); else ridge.lineTo (p);
-                }
-
-                // Occlude what is behind, then draw the outline.
-                g.setColour (t.panel.interpolatedWith (colour, 0.07f + 0.10f * level).withAlpha (0.93f));
-                g.fillPath (ridge);
-
-                const float alpha = 0.3f + 0.7f * level;
-                if (ui.glow && level > 0.25f)
-                {
-                    g.setColour (colour.withAlpha (0.14f * alpha));
-                    g.strokePath (ridge, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
-                }
-                g.setColour (colour.withAlpha (alpha));
-                g.strokePath (ridge, juce::PathStrokeType (1.0f + 0.7f * level, juce::PathStrokeType::curved));
-            }
-
-            // labels
-            g.setFont (capsFont());
-            g.setColour (t.dim);
-            label (g, "L", project (-1.0f, 0.0f, -1.14f));
-            label (g, "C", project (0.0f, 0.0f, -1.14f));
-            label (g, "R", project (1.0f, 0.0f, -1.14f));
-
-            const float labelX = sinYaw > 0.0f ? -1.13f : 1.13f;   // keep them on the far side
-            for (auto [hz, text] : { std::pair<float, const char*> { 100.0f, "100" }, { 1000.0f, "1k" }, { 10000.0f, "10k" } })
-            {
-                const float b = (float) bands * std::log (hz / 30.0f) / std::log (600.0f);
-                label (g, text, project (labelX, 0.0f, -1.0f + 2.0f * b / (float) (bands - 1)));
+                case 1:  drawFloor (g); drawMesh (g);   drawLabels (g, false); break;
+                case 2:  drawFloor (g); drawPins (g);   drawLabels (g, false); break;
+                case 3:  drawArcs (g);                  drawLabels (g, true);  break;
+                default: drawFloor (g); drawRidges (g); drawLabels (g, false); break;
             }
         }
 
@@ -431,6 +484,249 @@ public:
     }
 
 private:
+    static constexpr int bands = SpectrumEngine::numBands;
+
+    struct Band
+    {
+        float level, height, mid, inv, sigma, z;
+        juce::Colour colour;
+    };
+
+    void computeBands()
+    {
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+
+        for (int b = 0; b < bands; ++b)
+        {
+            auto& d = band[(size_t) b];
+            const float mix = (float) b / (float) (bands - 1);
+            const float corr = e.bandCorr[b], pan = e.bandPan[b];
+
+            d.level  = e.bandLevel[b];
+            d.height = std::pow (d.level, 1.8f) * 0.8f;
+            d.z      = -1.0f + 2.0f * mix;
+            d.mid    = pan * 0.88f;
+            d.sigma  = 0.05f + 0.5f * juce::jlimit (0.0f, 1.0f, (1.0f - corr) * 0.5f) * (1.0f - std::abs (pan));
+            d.inv    = 1.0f / (d.sigma * d.sigma * 2.0f);
+            d.colour = t.a.interpolatedWith (t.b, mix);
+            if (corr < 0.0f)
+                d.colour = d.colour.interpolatedWith (t.hot, juce::jmin (1.0f, -corr * 1.5f));
+        }
+    }
+
+    static float profile (const Band& d, float x) noexcept
+    {
+        return d.height * std::exp (-(x - d.mid) * (x - d.mid) * d.inv);
+    }
+
+    void drawFloor (juce::Graphics& g) const
+    {
+        juce::Path floor;
+        floor.startNewSubPath (project (-1.0f, 0.0f, -1.0f));
+        floor.lineTo (project (1.0f, 0.0f, -1.0f));
+        floor.lineTo (project (1.0f, 0.0f, 1.0f));
+        floor.lineTo (project (-1.0f, 0.0f, 1.0f));
+        floor.closeSubPath();
+        floor.startNewSubPath (project (0.0f, 0.0f, -1.0f));
+        floor.lineTo (project (0.0f, 0.0f, 1.0f));
+        g.setColour (ui.theme.line.withAlpha (0.8f));
+        g.strokePath (floor, juce::PathStrokeType (1.0f));
+    }
+
+    /** Ridgelines: each band is a filled silhouette that hides what is behind it. */
+    void drawRidges (juce::Graphics& g)
+    {
+        constexpr int steps = 48;
+
+        for (int b = bands - 1; b >= 0; --b)   // painter's order: far to near
+        {
+            const auto& d = band[(size_t) b];
+
+            if (d.height < 0.004f)
+            {
+                g.setColour (d.colour.withAlpha (0.16f));
+                g.drawLine ({ project (-1.0f, 0.0f, d.z), project (1.0f, 0.0f, d.z) }, 1.0f);
+                continue;
+            }
+
+            path.clear();
+            for (int j = 0; j <= steps; ++j)
+            {
+                const float x = -1.0f + 2.0f * (float) j / (float) steps;
+                const auto p = project (x, profile (d, x), d.z);
+                if (j == 0) path.startNewSubPath (p); else path.lineTo (p);
+            }
+
+            g.setColour (ui.theme.panel.interpolatedWith (d.colour, 0.07f + 0.10f * d.level).withAlpha (0.93f));
+            g.fillPath (path);
+            strokeBand (g, d);
+        }
+    }
+
+    /** Wireframe terrain: the same surface, see-through, with lines running front to back. */
+    void drawMesh (juce::Graphics& g)
+    {
+        constexpr int steps = 32;
+        std::array<juce::Point<float>, (size_t) (bands * (steps + 1))> grid;
+
+        for (int b = 0; b < bands; ++b)
+            for (int j = 0; j <= steps; ++j)
+            {
+                const float x = -1.0f + 2.0f * (float) j / (float) steps;
+                grid[(size_t) (b * (steps + 1) + j)] = project (x, profile (band[(size_t) b], x), band[(size_t) b].z);
+            }
+
+        path.clear();
+        for (int j = 0; j <= steps; j += 2)
+            for (int b = 0; b < bands; ++b)
+            {
+                const auto p = grid[(size_t) (b * (steps + 1) + j)];
+                if (b == 0) path.startNewSubPath (p); else path.lineTo (p);
+            }
+        g.setColour (ui.theme.a.interpolatedWith (ui.theme.b, 0.5f).withAlpha (0.22f));
+        g.strokePath (path, juce::PathStrokeType (1.0f));
+
+        for (int b = bands - 1; b >= 0; --b)
+        {
+            path.clear();
+            for (int j = 0; j <= steps; ++j)
+            {
+                const auto p = grid[(size_t) (b * (steps + 1) + j)];
+                if (j == 0) path.startNewSubPath (p); else path.lineTo (p);
+            }
+            strokeBand (g, band[(size_t) b]);
+        }
+    }
+
+    /** Pins: a stem and a dot where each band sits, standing on a bar as wide as the band. */
+    void drawPins (juce::Graphics& g)
+    {
+        for (int b = bands - 1; b >= 0; --b)
+        {
+            const auto& d = band[(size_t) b];
+            g.setColour (d.colour.withAlpha (0.13f));
+            g.drawLine ({ project (-1.0f, 0.0f, d.z), project (1.0f, 0.0f, d.z) }, 1.0f);
+
+            if (d.height < 0.004f)
+                continue;
+
+            const float alpha = 0.3f + 0.7f * d.level;
+            const float left = juce::jmax (-1.0f, d.mid - d.sigma), right = juce::jmin (1.0f, d.mid + d.sigma);
+            g.setColour (d.colour.withAlpha (0.55f * alpha));
+            g.drawLine ({ project (left, 0.0f, d.z), project (right, 0.0f, d.z) }, 2.5f);
+
+            const auto base = project (d.mid, 0.0f, d.z), top = project (d.mid, d.height, d.z);
+            g.setColour (d.colour.withAlpha (0.6f * alpha));
+            g.drawLine ({ base, top }, 1.0f);
+
+            const float radius = 2.0f + 3.0f * d.level;
+            if (ui.glow && d.level > 0.25f)
+            {
+                g.setColour (d.colour.withAlpha (0.16f * alpha));
+                g.fillEllipse (juce::Rectangle<float> (radius * 4.5f, radius * 4.5f).withCentre (top));
+            }
+            g.setColour (d.colour.withAlpha (alpha));
+            g.fillEllipse (juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (top));
+        }
+    }
+
+    /** Arcs: the listener sits at the front centre, bass close and air far away;
+        each band is an arc from hard left, round the front, to hard right. */
+    static void arcPoint (float u, float radius, float& x, float& z) noexcept
+    {
+        const float angle = (u + 1.0f) * juce::MathConstants<float>::halfPi;
+        x = -radius * std::cos (angle);
+        z = -1.0f + 2.0f * radius * std::sin (angle);
+    }
+
+    static float arcRadius (float mix) noexcept            { return 0.14f + 0.86f * mix; }
+
+    void drawArcs (juce::Graphics& g)
+    {
+        constexpr int steps = 48;
+        float x, z;
+
+        path.clear();
+        for (int j = 0; j <= steps; ++j)
+        {
+            arcPoint (-1.0f + 2.0f * (float) j / (float) steps, 1.0f, x, z);
+            if (j == 0) path.startNewSubPath (project (x, 0.0f, z)); else path.lineTo (project (x, 0.0f, z));
+        }
+        path.closeSubPath();
+        path.startNewSubPath (project (0.0f, 0.0f, -1.0f));
+        path.lineTo (project (0.0f, 0.0f, 1.0f));
+        g.setColour (ui.theme.line.withAlpha (0.8f));
+        g.strokePath (path, juce::PathStrokeType (1.0f));
+
+        for (int b = bands - 1; b >= 0; --b)
+        {
+            const auto& d = band[(size_t) b];
+            const float radius = arcRadius ((float) b / (float) (bands - 1));
+            juce::Path base;
+            path.clear();
+
+            for (int j = 0; j <= steps; ++j)
+            {
+                const float u = -1.0f + 2.0f * (float) j / (float) steps;
+                arcPoint (u, radius, x, z);
+                const auto low = project (x, 0.0f, z), high = project (x, profile (d, u), z);
+                if (j == 0) { path.startNewSubPath (high); base.startNewSubPath (low); }
+                else        { path.lineTo (high);          base.lineTo (low); }
+            }
+
+            g.setColour (d.colour.withAlpha (0.14f));
+            g.strokePath (base, juce::PathStrokeType (1.0f));
+
+            if (d.height >= 0.004f)
+                strokeBand (g, d);
+        }
+    }
+
+    /** Strokes `path` as one band's outline. */
+    void strokeBand (juce::Graphics& g, const Band& d)
+    {
+        const float alpha = 0.3f + 0.7f * d.level;
+        if (ui.glow && d.level > 0.25f)
+        {
+            g.setColour (d.colour.withAlpha (0.14f * alpha));
+            g.strokePath (path, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
+        }
+        g.setColour (d.colour.withAlpha (alpha));
+        g.strokePath (path, juce::PathStrokeType (1.0f + 0.7f * d.level, juce::PathStrokeType::curved));
+    }
+
+    void drawLabels (juce::Graphics& g, bool arcs) const
+    {
+        g.setFont (capsFont());
+        g.setColour (ui.theme.dim);
+        const std::pair<float, const char*> marks[] = { { 100.0f, "100" }, { 1000.0f, "1k" }, { 10000.0f, "10k" } };
+
+        if (arcs)
+        {
+            label (g, "L", project (-1.13f, 0.0f, -1.0f));
+            label (g, "C", project (0.0f, 0.0f, 1.14f));
+            label (g, "R", project (1.13f, 0.0f, -1.0f));
+            for (auto [hz, text] : marks)
+                label (g, text, project (arcRadius (bandPosition (hz)), 0.0f, -1.13f));
+            return;
+        }
+
+        label (g, "L", project (-1.0f, 0.0f, -1.14f));
+        label (g, "C", project (0.0f, 0.0f, -1.14f));
+        label (g, "R", project (1.0f, 0.0f, -1.14f));
+
+        const float labelX = sinYaw > 0.0f ? -1.13f : 1.13f;   // keep them on the far side
+        for (auto [hz, text] : marks)
+            label (g, text, project (labelX, 0.0f, -1.0f + 2.0f * bandPosition (hz)));
+    }
+
+    /** 0..1 position of a frequency along the band axis. */
+    static float bandPosition (float hz) noexcept
+    {
+        return (float) bands * std::log (hz / 30.0f) / std::log (600.0f) / (float) (bands - 1);
+    }
+
     juce::Point<float> project (float x, float y, float z) const noexcept
     {
         const float x1 = x * cosYaw - z * sinYaw;
@@ -481,6 +777,8 @@ private:
     float yaw = defaultYaw, pitch = defaultPitch, dragYaw = 0.0f, dragPitch = 0.0f, phase = 0.0f;
     float cosYaw = 1.0f, sinYaw = 0.0f, cosPitch = 1.0f, sinPitch = 0.0f, focal = 100.0f;
     juce::Point<float> centre;
+    std::array<Band, (size_t) bands> band;
+    juce::Path path;
     bool dragging = false;
 };
 

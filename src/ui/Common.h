@@ -33,7 +33,8 @@ struct Ui
     Theme theme = themeFor (0);
     SpectrumEngine engine;
 
-    int   style      = 0;       // 0 filled, 1 line, 2 bars
+    int   style      = 0;       // spectrum: filled, line, bars, segments, mirror, stems
+    int   fieldStyle = 0;       // field: ridges, mesh, pins, arcs
     bool  glow       = true;
     bool  drift      = true;
     float rangeDb    = 90.0f;
