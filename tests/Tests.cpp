@@ -1,0 +1,202 @@
+// DSP self-test and headless UI snapshot tool.
+//
+//   FrequenSeeTests                 run the meter checks
+//   FrequenSeeTests out.png [theme] [style] [channels] [settings] [width] [height] [field]
+//                                     also render the editor with a test mix
+#include "PluginEditor.h"
+
+namespace
+{
+constexpr double fs = 48000.0;
+constexpr double twoPi = 6.283185307179586;
+int failures = 0;
+
+void check (const char* name, double value, double expected, double tolerance)
+{
+    const bool ok = std::abs (value - expected) <= tolerance;
+    std::printf ("%s  %-44s %8.2f  (expected %.2f +/- %.2f)\n", ok ? "ok  " : "FAIL", name, value, expected, tolerance);
+    if (! ok)
+        ++failures;
+}
+
+/** Runs `seconds` of a stereo signal produced by `gen (n, l, r)` through a meter. */
+template <typename Gen>
+void feed (af::LoudnessMeter& meter, double seconds, int64_t& n, Gen&& gen)
+{
+    constexpr int block = 512;
+    float l[block], r[block];
+    const float* in[2] = { l, r };
+    const auto end = n + (int64_t) (seconds * fs);
+
+    while (n < end)
+    {
+        for (int i = 0; i < block; ++i, ++n)
+            gen (n, l[i], r[i]);
+        meter.process (in, 2, block);
+    }
+}
+
+void runMeterChecks()
+{
+    auto sine = [] (double hz, double dbfs, double phase = 0.0)
+    {
+        const double amp = std::pow (10.0, dbfs / 20.0);
+        return [=] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * hz * (double) n / fs + phase)); };
+    };
+
+    {   // EBU Tech 3341, case 1 and 2
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 20.0, n, sine (997.0, -23.0));
+        check ("997 Hz -23 dBFS: integrated", m.integrated.load(), -23.0, 0.1);
+        check ("997 Hz -23 dBFS: momentary", m.momentary.load(), -23.0, 0.1);
+        check ("997 Hz -23 dBFS: short-term", m.shortTerm.load(), -23.0, 0.1);
+        check ("997 Hz -23 dBFS: true peak", m.truePeakMax.load(), -23.0, 0.1);
+        check ("997 Hz mono-compatible: correlation", m.correlation.load(), 1.0, 0.01);
+    }
+    {
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 20.0, n, sine (997.0, -33.0));
+        check ("997 Hz -33 dBFS: integrated", m.integrated.load(), -33.0, 0.1);
+    }
+    {   // EBU Tech 3341, case 3: gating must ignore the quiet sections
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 10.0, n, sine (997.0, -36.0));
+        feed (m, 60.0, n, sine (997.0, -23.0));
+        feed (m, 10.0, n, sine (997.0, -36.0));
+        check ("-36 / -23 / -36 dBFS: gated integrated", m.integrated.load(), -23.0, 0.1);
+    }
+    {   // EBU Tech 3342, case 1
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 20.0, n, sine (997.0, -20.0));
+        feed (m, 20.0, n, sine (997.0, -30.0));
+        check ("-20 then -30 dBFS: loudness range", m.range.load(), 10.0, 1.0);
+    }
+    {   // fs/4 sine sampled 45 degrees off its peaks: samples reach -3 dBFS, the waveform 0 dBTP
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 2.0, n, sine (fs / 4.0, 0.0, twoPi / 8.0));
+        check ("inter-sample peak (fs/4, 45 deg)", m.truePeakMax.load(), 0.0, 0.3);
+    }
+    {
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 3.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.5 * std::sin (twoPi * 440.0 * (double) i / fs)); r = -l; });
+        check ("inverted right channel: correlation", m.correlation.load(), -1.0, 0.01);
+        check ("inverted right channel: width", m.width.load(), 1.0, 0.01);
+    }
+}
+
+/** A busy, deliberately "mix-like" test signal for the snapshot. */
+struct TestMix
+{
+    juce::Random rng { 42 };
+    double pinkL[3] = {}, pinkR[3] = {};
+    int64_t n = 0;
+
+    static double pink (juce::Random& r, double* s)
+    {
+        const double w = r.nextDouble() * 2.0 - 1.0;
+        s[0] = 0.99765 * s[0] + w * 0.0990460;
+        s[1] = 0.96300 * s[1] + w * 0.2965164;
+        s[2] = 0.57000 * s[2] + w * 1.0526913;
+        return (s[0] + s[1] + s[2] + w * 0.1848) * 0.25;
+    }
+
+    void next (float& l, float& r)
+    {
+        const double t = (double) n++ / fs;
+        const double beat = std::fmod (t * 2.0, 1.0);
+        const double kick = std::exp (-beat * 9.0) * std::sin (twoPi * (48.0 + 60.0 * std::exp (-beat * 30.0)) * t);
+        const double bass = 0.5 * std::sin (twoPi * 55.0 * t) + 0.2 * std::sin (twoPi * 110.0 * t);
+
+        double chordL = 0.0, chordR = 0.0;
+        const double notes[] = { 220.0, 277.18, 329.63, 440.0, 554.37 };
+        for (int i = 0; i < 5; ++i)
+            for (int h = 1; h <= 6; ++h)
+            {
+                const double v = std::sin (twoPi * notes[i] * h * t + i) / (h * 1.5);
+                const double pan = 0.5 + 0.38 * std::sin (i * 1.7 + 0.4);
+                chordL += v * (1.0 - pan);
+                chordR += v * pan;
+            }
+
+        const double lead = std::sin (twoPi * 1320.0 * t + 3.0 * std::sin (twoPi * 5.0 * t));   // panned right
+        const double wide = std::sin (twoPi * 3100.0 * t) + 0.7 * std::sin (twoPi * 3600.0 * t); // out of phase
+        const double airL = pink (rng, pinkL), airR = pink (rng, pinkR);
+        const double hat = (std::fmod (t * 4.0, 1.0) < 0.06 ? 1.0 : 0.15);
+
+        const double a = 0.42 * kick + 0.30 * bass + 0.10 * chordL + 0.03 * lead + 0.05 * wide + 0.22 * hat * airL + 0.05 * (airL + airR);
+        const double b = 0.42 * kick + 0.30 * bass + 0.10 * chordR + 0.12 * lead - 0.05 * wide + 0.22 * hat * airR + 0.05 * (airL + airR);
+        l = (float) std::tanh (a * 0.8);
+        r = (float) std::tanh (b * 0.8);
+    }
+};
+
+bool renderSnapshot (const juce::StringArray& args)
+{
+    FrequenSeeProcessor processor;
+    if (args.size() > 1) processor.setSetting (af::sTheme, args[1].getIntValue());
+    if (args.size() > 2) processor.setSetting (af::sStyle, args[2].getIntValue());
+    if (args.size() > 3) processor.setSetting (af::sChannels, args[3].getIntValue());
+    if (args.size() > 7) processor.setSetting (af::sFieldStyle, args[7].getIntValue());
+
+    processor.setPlayConfigDetails (2, 2, fs, 480);
+    processor.prepareToPlay (fs, 480);
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+    auto* view = dynamic_cast<FrequenSeeEditor*> (editor.get());
+    if (args.size() > 4 && args[4].getIntValue() != 0)
+        view->setSettingsVisible (true);
+    if (args.size() > 6)
+        view->setSize (args[5].getIntValue(), args[6].getIntValue());
+
+    TestMix mix;
+    juce::AudioBuffer<float> buffer (2, 480);
+    juce::MidiBuffer midi;
+    constexpr int blocks = 100 * 24;   // 24 s
+    juce::int64 audioTicks = 0, frameTicks = 0;
+
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < 480; ++i)
+            mix.next (buffer.getWritePointer (0)[i], buffer.getWritePointer (1)[i]);
+        const auto t0 = juce::Time::getHighResolutionTicks();
+        processor.processBlock (buffer, midi);
+        const auto t1 = juce::Time::getHighResolutionTicks();
+        view->advanceFrame (0.01f);
+        audioTicks += t1 - t0;
+        frameTicks += juce::Time::getHighResolutionTicks() - t1;
+    }
+
+    const double audioUs = juce::Time::highResolutionTicksToSeconds (audioTicks) * 1.0e6 / blocks;
+    const double frameUs = juce::Time::highResolutionTicksToSeconds (frameTicks) * 1.0e6 / blocks;
+    std::printf ("audio thread: %.1f us per 10 ms block (%.3f%% of one core)\n", audioUs, audioUs / 100.0);
+    std::printf ("ui analysis:  %.1f us per frame (FFT + ballistics, excluding painting)\n", frameUs);
+
+    const auto paintStart = juce::Time::getMillisecondCounterHiRes();
+    const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+    std::printf ("full software repaint at 2x: %.1f ms\n", juce::Time::getMillisecondCounterHiRes() - paintStart);
+
+    const juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile (args[0]);
+    out.deleteFile();
+    juce::FileOutputStream stream (out);
+    return stream.openedOk() && juce::PNGImageFormat().writeImageToStream (image, stream);
+}
+}
+
+int main (int argc, char* argv[])
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    runMeterChecks();
+
+    juce::StringArray args;
+    for (int i = 1; i < argc; ++i)
+        args.add (argv[i]);
+
+    if (! args.isEmpty() && ! renderSnapshot (args))
+    {
+        std::printf ("FAIL  could not write snapshot\n");
+        ++failures;
+    }
+
+    std::printf (failures == 0 ? "all checks passed\n" : "%d check(s) failed\n", failures);
+    return failures == 0 ? 0 : 1;
+}

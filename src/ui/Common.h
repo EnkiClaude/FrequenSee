@@ -1,0 +1,96 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "../dsp/SpectrumEngine.h"
+
+namespace af
+{
+
+struct Theme
+{
+    juce::Colour bg, panel, line, text, dim;
+    juce::Colour a, b;      // accent gradient: low -> high frequency
+    juce::Colour warn, hot; // caution / over, anti-phase
+};
+
+inline Theme themeFor (int index)
+{
+    using C = juce::Colour;
+    switch (index)
+    {
+        case 1:  return { C (0xff07100f), C (0xff0c1817), C (0xff1c2e2b), C (0xffe6f2ee), C (0xff64807a), C (0xff5dffb0), C (0xff37b8ff), C (0xffffc857), C (0xffff5470) }; // Aurora
+        case 2:  return { C (0xff110b09), C (0xff19110e), C (0xff32221c), C (0xfff6ebe4), C (0xff8d7468), C (0xffffc46b), C (0xffff5d5d), C (0xfffff0a0), C (0xffc86bff) }; // Ember
+        case 3:  return { C (0xff0c0914), C (0xff130e1f), C (0xff2a2140), C (0xfff0eaff), C (0xff7b7099), C (0xffff6ad5), C (0xff6f7dff), C (0xffffd166), C (0xffff4d4d) }; // Neon
+        case 4:  return { C (0xff0b0b0c), C (0xff121213), C (0xff29292b), C (0xfff2f2f2), C (0xff77777b), C (0xfff4f4f4), C (0xff8e8e93), C (0xffd9b36c), C (0xffff5a4f) }; // Mono
+        case 5:  return { C (0xffeceae4), C (0xfff9f8f5), C (0xffd9d5cb), C (0xff1d1c1a), C (0xff8a857a), C (0xff1769e0), C (0xffd6336c), C (0xffb86a00), C (0xffd92c2c) }; // Paper
+        default: return { C (0xff090b10), C (0xff0f1219), C (0xff222838), C (0xffe8ecf4), C (0xff687086), C (0xff4de1ff), C (0xff8b6bff), C (0xffffb347), C (0xffff4d6a) }; // Midnight
+    }
+}
+
+/** Everything the views share. Owned by the editor. */
+struct Ui
+{
+    Theme theme = themeFor (0);
+    SpectrumEngine engine;
+
+    int   style      = 0;       // spectrum: filled, line, bars, segments, mirror, stems
+    int   fieldStyle = 0;       // field: ridges, mesh, pins, arcs
+    bool  glow       = true;
+    bool  drift      = true;
+    float rangeDb    = 90.0f;
+    float targetLufs = -14.0f;
+};
+
+inline juce::Font uiFont (float height, bool bold = false)
+{
+    auto options = juce::FontOptions().withHeight (height);
+    return juce::Font (bold ? options.withStyle ("Bold") : options);
+}
+
+inline juce::Font capsFont (float height = 10.0f)
+{
+    return uiFont (height).withExtraKerningFactor (0.14f);
+}
+
+inline juce::String formatLevel (float value, float floorValue, int decimals = 1)
+{
+    return value <= floorValue ? juce::String ("--") : juce::String (value, decimals);
+}
+
+inline juce::String formatFrequency (float hz)
+{
+    return hz >= 1000.0f ? juce::String (hz / 1000.0f, hz >= 10000.0f ? 1 : 2) + " kHz"
+                         : juce::String (juce::roundToInt (hz)) + " Hz";
+}
+
+inline juce::String noteName (float hz)
+{
+    static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const int midi = juce::roundToInt (69.0f + 12.0f * std::log2 (hz / 440.0f));
+    return juce::String (names[((midi % 12) + 12) % 12]) + juce::String (midi / 12 - 1);
+}
+
+inline juce::ColourGradient faded (juce::ColourGradient gradient, float alpha)
+{
+    gradient.multiplyOpacity (alpha);
+    return gradient;
+}
+
+/** Fills the component with the background and draws its rounded panel. */
+inline juce::Rectangle<float> drawPanel (juce::Graphics& g, juce::Rectangle<int> bounds, const Theme& t)
+{
+    g.fillAll (t.bg);
+    const auto panel = bounds.toFloat().reduced (4.0f);
+    g.setColour (t.panel);
+    g.fillRoundedRectangle (panel, 8.0f);
+    return panel;
+}
+
+inline void drawTitle (juce::Graphics& g, juce::Rectangle<float> panel, const Theme& t, const juce::String& title)
+{
+    g.setColour (t.dim);
+    g.setFont (capsFont());
+    g.drawText (title, panel.reduced (12.0f, 9.0f).removeFromTop (12.0f), juce::Justification::centredLeft, false);
+}
+
+} // namespace af

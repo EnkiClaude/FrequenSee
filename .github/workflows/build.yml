@@ -1,0 +1,71 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# One run per branch or pull request; a newer push replaces the older run.
+concurrency:
+  group: build-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (VST3 + AU, universal)
+            os: macos-latest
+            artifact: FrequenSee-macOS
+            cmake_args: -G Ninja "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          - name: Windows (VST3)
+            os: windows-latest
+            artifact: FrequenSee-Windows
+            cmake_args: ""
+          - name: Linux (VST3)
+            os: ubuntu-22.04
+            artifact: FrequenSee-Linux
+            cmake_args: -G Ninja
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xvfb libasound2-dev libx11-dev libxext-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libfreetype6-dev libfontconfig1-dev
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAF_BUILD_TESTS=ON ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Meter self-test
+        shell: bash
+        run: |
+          exe=$(find build/FrequenSeeTests_artefacts -type f \( -name FrequenSeeTests -o -name FrequenSeeTests.exe \) | head -n 1)
+          if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$exe"; else "$exe"; fi
+
+      - name: Collect plugins
+        shell: bash
+        run: |
+          mkdir dist
+          cp -R build/FrequenSee_artefacts/Release/VST3/FrequenSee.vst3 dist/
+          if [ -d build/FrequenSee_artefacts/Release/AU ]; then cp -R build/FrequenSee_artefacts/Release/AU/FrequenSee.component dist/; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
