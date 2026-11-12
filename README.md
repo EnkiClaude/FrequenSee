@@ -83,7 +83,7 @@ sudo apt install libasound2-dev libx11-dev libxext-dev libxrandr-dev libxinerama
                  libxcursor-dev libfreetype6-dev libfontconfig1-dev
 ```
 
-Every push is also built for macOS, Windows and Linux by GitHub Actions; the plugins can be
+Every pull request and every push to `main` is also built for macOS, Windows and Linux by GitHub Actions; the plugins can be
 downloaded from the run's artifacts.
 
 ### Tests
