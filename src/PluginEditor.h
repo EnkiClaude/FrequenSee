@@ -145,6 +145,8 @@ public:
 
     juce::Component& panel (int index);
     static const char* panelName (int index);
+    static const char* panelShortName (int index);
+    static Setting panelSetting (int index);          // its on / off setting
 
     bool isPopped (int index) const                     { return windows[(size_t) index] != nullptr; }
     bool isInUse() const;
@@ -193,6 +195,29 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Workspace)
 };
 
+//==============================================================================
+/** A row of on / off switches in the header, one per panel. */
+class PanelToggles final : public juce::Component
+{
+public:
+    PanelToggles (Ui& u, FrequenSeeProcessor& p) : ui (u), processor (p)   {}
+
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    std::function<void (int)> onToggle;
+
+private:
+    juce::Rectangle<int> cell (int position) const;
+    int positionAt (juce::Point<int>) const;
+
+    Ui& ui;
+    FrequenSeeProcessor& processor;
+    int hovered = -1;
+};
+
 } // namespace af
 
 //==============================================================================
@@ -223,6 +248,7 @@ private:
     af::Ui& ui;
 
     af::HeaderButton resetButton { ui, "RESET" }, freezeButton { ui, "FREEZE" }, settingsButton { ui, "SETTINGS" };
+    af::PanelToggles toggles;
     af::SettingsPanel settingsPanel;
     af::LayoutOverlay overlay;
 

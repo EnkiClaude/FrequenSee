@@ -472,6 +472,7 @@ namespace
 struct PanelInfo
 {
     const char* name;
+    const char* shortName;
     Setting show;
     int width, height, minWidth, minHeight;   // of its pop-out window
 };
@@ -479,15 +480,15 @@ struct PanelInfo
 const PanelInfo& panelInfo (int index)
 {
     static const PanelInfo infos[numPanels] = {
-        { "Spectrum",         sShowSpectrum,    680, 380, 320, 180 },
-        { "Loudness history", sShowHistory,     620, 240, 280, 130 },
-        { "Stereo field",     sShowField,       440, 460, 240, 220 },
-        { "Levels",           sShowLevels,      110, 380,  70, 160 },
-        { "Readouts",         sShowStats,       900, 120, 180,  70 },
-        { "Waveform",         sShowWaveform,    720, 180, 260, 100 },
-        { "Oscilloscope",     sShowScope,       520, 300, 220, 140 },
-        { "Spectrogram",      sShowSpectrogram, 620, 340, 260, 160 },
-        { "VU meters",        sShowVu,          520, 260, 200, 150 },
+        { "Spectrum", "SPEC",         sShowSpectrum,    680, 380, 320, 180 },
+        { "Loudness history", "HIST", sShowHistory,     620, 240, 280, 130 },
+        { "Stereo field", "FIELD",     sShowField,       440, 460, 240, 220 },
+        { "Levels", "LEVELS",           sShowLevels,      110, 380,  70, 160 },
+        { "Readouts", "STATS",         sShowStats,       900, 120, 180,  70 },
+        { "Waveform", "WAVE",         sShowWaveform,    720, 180, 260, 100 },
+        { "Oscilloscope", "SCOPE",     sShowScope,       520, 300, 220, 140 },
+        { "Spectrogram", "SGRAM",      sShowSpectrogram, 620, 340, 260, 160 },
+        { "VU meters", "VU",        sShowVu,          520, 260, 200, 150 },
     };
     return infos[index];
 }
@@ -564,6 +565,8 @@ juce::Component& Workspace::panel (int index)
 }
 
 const char* Workspace::panelName (int index)            { return panelInfo (index).name; }
+const char* Workspace::panelShortName (int index)       { return panelInfo (index).shortName; }
+Setting Workspace::panelSetting (int index)             { return panelInfo (index).show; }
 
 bool Workspace::isInUse() const
 {
@@ -745,6 +748,74 @@ void Workspace::advanceFrame (float dt)
     }
 }
 
+//==============================================================================
+namespace
+{
+// left to right in the header: the analysers, then the meters, then the numbers
+constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pHistory, pVu, pLevels, pStats };
+}
+
+juce::Rectangle<int> PanelToggles::cell (int position) const
+{
+    const int width = juce::jmin (62, getWidth() / numPanels);
+    const int left = (getWidth() - width * numPanels) / 2;
+    return { left + width * position, 0, width, getHeight() };
+}
+
+int PanelToggles::positionAt (juce::Point<int> p) const
+{
+    for (int i = 0; i < numPanels; ++i)
+        if (cell (i).contains (p))
+            return i;
+    return -1;
+}
+
+void PanelToggles::paint (juce::Graphics& g)
+{
+    const auto& t = ui.theme;
+    g.setFont (capsFont (cell (0).getWidth() < 52 ? 8.5f : 9.5f).withExtraKerningFactor (0.08f));
+
+    for (int i = 0; i < numPanels; ++i)
+    {
+        const int panel = toggleOrder[i];
+        const bool on = processor.getSetting (Workspace::panelSetting (panel)) != 0;
+        const auto area = cell (i);
+
+        g.setColour (on ? t.text : t.dim.withAlpha (i == hovered ? 1.0f : 0.55f));
+        g.drawText (Workspace::panelShortName (panel), area, juce::Justification::centred, false);
+
+        if (on)
+        {
+            g.setColour (t.a.withAlpha (i == hovered ? 1.0f : 0.8f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (14.0f, 2.0f).withCentre ({ (float) area.getCentreX(), (float) area.getCentreY() + 11.0f }), 1.0f);
+        }
+    }
+}
+
+void PanelToggles::mouseMove (const juce::MouseEvent& e)
+{
+    const int position = positionAt (e.getPosition());
+    if (position != hovered)
+    {
+        hovered = position;
+        setMouseCursor (position >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void PanelToggles::mouseExit (const juce::MouseEvent&)
+{
+    hovered = -1;
+    repaint();
+}
+
+void PanelToggles::mouseUp (const juce::MouseEvent& e)
+{
+    const int position = positionAt (e.getPosition());
+    if (position >= 0 && onToggle)
+        onToggle (toggleOrder[position]);
+}
+
 } // namespace af
 
 //==============================================================================
@@ -758,13 +829,14 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
       processor (p),
       workspace (w),
       ui (w.ui),
+      toggles (ui, p),
       settingsPanel (ui, p),
       overlay (ui, p.layout)
 {
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &resetButton, &freezeButton, &settingsButton, &overlay })
+    for (auto* c : std::initializer_list<juce::Component*> { &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
         addAndMakeVisible (c);
     addChildComponent (settingsPanel);
 
@@ -784,6 +856,12 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     };
     overlay.onLayoutChanged = [this] { panelsChanged(); };
     overlay.onPopOut = [this] (int panel) { workspace.popOut (panel); };
+    toggles.onToggle = [this] (int panel)
+    {
+        const auto setting = af::Workspace::panelSetting (panel);
+        processor.setSetting (setting, processor.getSetting (setting) != 0 ? 0 : 1);
+        workspace.applySettings();   // also docks the panel if it was popped out
+    };
 
     // Read the saved size first: laying the window out stores its size.
     const int width = processor.editorWidth, height = processor.editorHeight;
@@ -815,6 +893,7 @@ void FrequenSeeEditor::panelsChanged()
     }
 
     overlay.toFront (false);
+    toggles.toFront (false);   // the header stays clickable above the layout overlay
     if (settingsPanel.isVisible())
         settingsPanel.toFront (false);
 
@@ -871,6 +950,7 @@ void FrequenSeeEditor::resized()
     settingsButton.setBounds (header.removeFromRight (78));
     freezeButton.setBounds (header.removeFromRight (64));
     resetButton.setBounds (header.removeFromRight (56));
+    toggles.setBounds (header.withTrimmedLeft (150).withTrimmedRight (10));
 
     settingsPanel.setBounds (area.removeFromRight (settingsPanel.preferredWidth (area.getHeight() - 4)).withTrimmedBottom (4));
     area = getLocalBounds().withTrimmedTop (headerHeight).reduced (6, 0).withTrimmedBottom (6);

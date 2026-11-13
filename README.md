@@ -47,7 +47,7 @@ down, level as colour.
 **VU meters** – a pair of classic needle meters with the analogue scale and 300 ms
 ballistics. 0 VU is a sine at -18 dBFS by default (-14 or -20 in Settings).
 
-These three are off by default; switch them on in Settings → Panels.
+These three are off by default; switch them on from the top bar.
 
 ![All nine panels](docs/panels.png)
 
@@ -57,7 +57,9 @@ These three are off by default; switch them on in Settings → Panels.
 - **Move a panel:** drag it by its top edge (a small grip appears) and drop it on the left,
   right, top or bottom half of another panel, or on the very top or bottom of the window to
   give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
-- **Hide a panel:** Settings → Panels. **Reset layout** puts everything back.
+- **Show or hide a panel:** click its name in the top bar (SPEC, SGRAM, WAVE, SCOPE, FIELD,
+  HIST, VU, LEVELS, STATS); an underline marks the ones that are on. The same switches are
+  in Settings → Panels, where **Reset layout** puts everything back.
 - **Pop a panel out:** hover its top edge and click the small window icon in its top-right
   corner. The panel moves into a floating window of its own that you can resize and put on
   another screen; closing that window docks it again.
