@@ -15,25 +15,8 @@ class SpectrumView final : public juce::Component
 public:
     explicit SpectrumView (Ui& u) : ui (u)      { setOpaque (true); }
 
-    void invalidate()                           { grid = {}; spectro = {}; repaint(); }
+    void invalidate()                           { grid = {}; repaint(); }
 
-    /** Called once per analysis frame; feeds the scrolling spectrogram. */
-    void advance (float dt)
-    {
-        if (ui.style != 7)
-            return;
-
-        const auto& e = ui.engine;
-        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
-            rowMax[i] = juce::jmax (rowMax[i], e.curveA[i]);
-
-        rowTime += dt;
-        if (rowTime >= spectroRowSeconds)
-        {
-            rowTime = 0.0f;
-            writeSpectrogramRow();
-        }
-    }
     void resized() override                     { grid = {}; }
 
     void paint (juce::Graphics& g) override
@@ -73,7 +56,6 @@ public:
                     break;
 
                 case 6:  drawSteps (g, plot, two, sweep);     break;
-                case 7:  drawSpectrogram (g, plot);           break;
 
                 default:  // filled / line
                     drawCurves (g, plot, two, sweep);
@@ -483,65 +465,9 @@ private:
         g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::mitered));
     }
 
-    //==============================================================================
-    static constexpr int   spectroRows = 256;
-    static constexpr float spectroRowSeconds = 0.05f;   // 256 rows -> about 13 s of history
-
-    void writeSpectrogramRow()
-    {
-        constexpr int n = SpectrumEngine::numPoints;
-
-        if (spectro.isNull())
-        {
-            spectro = juce::Image (juce::Image::RGB, n, spectroRows, false);
-            spectro.clear (spectro.getBounds(), ui.theme.panel);
-            spectroTop = 0;
-
-            // quiet -> loud: panel, deep accent, accent, near-text
-            const auto& t = ui.theme;
-            juce::ColourGradient map (t.panel, 0.0f, 0.0f, t.a.interpolatedWith (t.text, 0.75f), 1.0f, 0.0f, false);
-            map.addColour (0.30, t.b.interpolatedWith (t.panel, 0.55f));
-            map.addColour (0.58, t.b);
-            map.addColour (0.84, t.a);
-            for (int i = 0; i < 256; ++i)
-                colourMap[(size_t) i] = map.getColourAtPosition ((double) i / 255.0);
-        }
-
-        // The newest row is always `spectroTop`; older rows follow, wrapping round.
-        spectroTop = (spectroTop + spectroRows - 1) % spectroRows;
-        juce::Image::BitmapData row (spectro, 0, spectroTop, n, 1, juce::Image::BitmapData::writeOnly);
-
-        for (int i = 0; i < n; ++i)
-        {
-            // stretch the useful part of the range so quiet and loud separate clearly
-            float v = juce::jlimit (0.0f, 1.0f, (1.0f + rowMax[i] / ui.rangeDb - 0.28f) / 0.52f);
-            v = v * v * (3.0f - 2.0f * v);
-            row.setPixelColour (i, 0, colourMap[(size_t) juce::roundToInt (v * 255.0f)]);
-            rowMax[i] = SpectrumEngine::floorDb;
-        }
-    }
-
-    /** Scrolling heat map: frequency across, time running downwards, level as colour. */
-    void drawSpectrogram (juce::Graphics& g, juce::Rectangle<float> plot)
-    {
-        if (spectro.isNull())
-            return;
-
-        const auto area = plot.toNearestInt();
-        const int firstRows = spectroRows - spectroTop;
-        const int split = area.getHeight() * firstRows / spectroRows;
-        constexpr int n = SpectrumEngine::numPoints;
-
-        g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
-        g.drawImage (spectro, area.getX(), area.getY(), area.getWidth(), split, 0, spectroTop, n, firstRows);
-        if (spectroTop > 0)
-            g.drawImage (spectro, area.getX(), area.getY() + split, area.getWidth(), area.getHeight() - split,
-                         0, 0, n, spectroTop);
-    }
-
     void drawLegend (juce::Graphics& g, juce::Rectangle<float> plot, const char* first, const char* second) const
     {
-        auto row = juce::Rectangle<float> (plot.getRight() - 130.0f, 13.0f, 130.0f, 12.0f);
+        auto row = juce::Rectangle<float> (plot.getRight() - 150.0f, 13.0f, 130.0f, 12.0f);
         g.setFont (capsFont());
         auto item = [&] (juce::Colour c, const char* text)
         {
@@ -566,7 +492,7 @@ private:
         g.setColour (t.text.withAlpha (0.25f));
         g.drawVerticalLine (juce::roundToInt (hover.x), plot.getY(), plot.getBottom());
 
-        if (ui.style != 4 && ui.style != 7)
+        if (ui.style != 4)
         {
             g.setColour (t.text);
             g.fillEllipse (hover.x - 3.0f, yForDb (plot, db) - 3.0f, 6.0f, 6.0f);
@@ -603,10 +529,9 @@ private:
         drawTitle (g, panel, t, "SPECTRUM");
         const auto plot = plotArea();
 
-        // Segments and the spectrogram fill the plot themselves; Mirror and the
-        // spectrogram have no dB axis.
-        const bool lines = ui.style != 3 && ui.style != 7;
-        const bool dbAxis = ui.style != 4 && ui.style != 7;
+        // Segments fills the plot itself; Mirror has no dB axis.
+        const bool lines = ui.style != 3;
+        const bool dbAxis = ui.style != 4;
 
         if (ui.style == 3)
         {
@@ -674,11 +599,6 @@ private:
     juce::Path curve, curveB;
     juce::Point<float> hover { -1.0f, -1.0f };
 
-    juce::Image spectro;
-    std::array<juce::Colour, 256> colourMap;
-    float rowMax[SpectrumEngine::numPoints] = {};
-    float rowTime = 0.0f;
-    int spectroTop = 0;
 };
 
 //==============================================================================
@@ -1266,7 +1186,7 @@ public:
 
         g.setColour (t.dim);
         g.setFont (capsFont());
-        g.drawText ("2 MIN", panel.reduced (12.0f, 9.0f).removeFromTop (12.0f), juce::Justification::centredRight, false);
+        drawCornerNote (g, panel, t, "2 MIN");
 
         // target
         const float ty = yFor (ui.targetLufs);
@@ -1354,9 +1274,7 @@ public:
         const auto panel = drawPanel (g, getLocalBounds(), t);
         drawTitle (g, panel, t, "WAVEFORM");
 
-        g.setColour (t.dim);
-        g.setFont (capsFont());
-        g.drawText ("17 S", panel.reduced (12.0f, 9.0f).removeFromTop (12.0f), juce::Justification::centredRight, false);
+        drawCornerNote (g, panel, t, "17 S");
 
         const auto plot = panel.withTrimmedLeft (12.0f).withTrimmedRight (12.0f).withTrimmedTop (26.0f).withTrimmedBottom (8.0f);
         if (plot.getWidth() < 4.0f || plot.getHeight() < 4.0f)
@@ -1415,6 +1333,394 @@ private:
     WaveformHistory& wave;
     uint32_t shownCount = 0;
     int silentRun = 0;
+};
+
+//==============================================================================
+/** Triggered oscilloscope. The trace locks to a rising zero crossing so a
+    steady tone stands still. Follows the spectrum's channel mode: the sum, or
+    left / right, or mid / side as two traces. */
+class ScopeView final : public juce::Component
+{
+public:
+    explicit ScopeView (Ui& u) : ui (u)         { setOpaque (true); }
+
+    float windowMs = 20.0f;
+    double sampleRate = 48000.0;
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "OSCILLOSCOPE");
+        drawCornerNote (g, panel, t, juce::String (juce::roundToInt (windowMs)) + " MS");
+
+        const auto plot = panel.withTrimmedLeft (12.0f).withTrimmedRight (12.0f).withTrimmedTop (28.0f).withTrimmedBottom (10.0f);
+        if (plot.getWidth() < 8.0f || plot.getHeight() < 8.0f)
+            return;
+
+        const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f;
+        g.setColour (t.line.withAlpha (0.75f));
+        g.fillRect (plot.getX(), cy - 0.5f, plot.getWidth(), 1.0f);
+        g.setColour (t.line.withAlpha (0.35f));
+        for (float level : { -1.0f, -0.5f, 0.5f, 1.0f })
+            g.fillRect (plot.getX(), cy - level * half - 0.5f, plot.getWidth(), 1.0f);
+
+        // newest samples, plus some extra before them to look for a trigger point in
+        const int n = juce::jlimit (64, 4096, juce::roundToInt (windowMs * 0.001 * sampleRate));
+        const int search = juce::jmin (2048, SpectrumEngine::maxLatest - n);
+        e.copyLatest (a, b, n + search);
+
+        const auto mode = e.getMode();
+        for (int i = 0; i < n + search; ++i)
+        {
+            const float l = a[i], r = b[i];
+            if (mode != SpectrumEngine::leftRight)
+            {
+                a[i] = (l + r) * 0.5f;
+                b[i] = (l - r) * 0.5f;
+            }
+        }
+
+        int offset = search;
+        for (int i = search; i >= 1; --i)
+            if (a[i - 1] < 0.0f && a[i] >= 0.0f)
+            {
+                offset = i;
+                break;
+            }
+
+        juce::Graphics::ScopedSaveState clip (g);
+        g.reduceClipRegion (plot.expanded (0.0f, 2.0f).toNearestInt());
+
+        if (e.hasSecondCurve())
+        {
+            buildTrace (b + offset, n, plot);
+            g.setColour (t.b.withAlpha (0.85f));
+            g.strokePath (trace, juce::PathStrokeType (1.2f));
+        }
+
+        buildTrace (a + offset, n, plot);
+        const juce::ColourGradient sweep (t.a, plot.getX(), 0.0f, t.b, plot.getRight(), 0.0f, false);
+        const bool two = e.hasSecondCurve();
+        if (ui.glow)
+        {
+            if (two) g.setColour (t.a.withAlpha (0.13f)); else g.setGradientFill (faded (sweep, 0.13f));
+            g.strokePath (trace, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
+        }
+        if (two) g.setColour (t.a); else g.setGradientFill (sweep);
+        g.strokePath (trace, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+    }
+
+private:
+    void buildTrace (const float* x, int n, juce::Rectangle<float> plot)
+    {
+        trace.clear();
+        const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f;
+        auto yFor = [=] (float v) { return cy - juce::jlimit (-1.05f, 1.05f, v) * half; };
+        const int columns = juce::jmax (2, (int) plot.getWidth());
+
+        if (n <= columns * 2)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float px = plot.getX() + plot.getWidth() * (float) i / (float) (n - 1);
+                if (i == 0) trace.startNewSubPath (px, yFor (x[i])); else trace.lineTo (px, yFor (x[i]));
+            }
+            return;
+        }
+
+        for (int c = 0; c < columns; ++c)   // more samples than pixels: draw each column's extent
+        {
+            const int first = c * n / columns, last = juce::jmax (first + 1, (c + 1) * n / columns);
+            float lo = x[first], hi = x[first];
+            for (int i = first + 1; i < last; ++i)
+            {
+                lo = juce::jmin (lo, x[i]);
+                hi = juce::jmax (hi, x[i]);
+            }
+            const float px = plot.getX() + (float) c;
+            if (c == 0) trace.startNewSubPath (px, yFor (lo)); else trace.lineTo (px, yFor (lo));
+            trace.lineTo (px, yFor (hi));
+        }
+    }
+
+    Ui& ui;
+    juce::Path trace;
+    float a[SpectrumEngine::maxLatest], b[SpectrumEngine::maxLatest];
+};
+
+//==============================================================================
+/** Scrolling heat map: frequency across, time running downwards (newest at the
+    top), level as colour. About 13 seconds of history. */
+class SpectrogramView final : public juce::Component
+{
+public:
+    explicit SpectrogramView (Ui& u) : ui (u)   { setOpaque (true); }
+
+    void invalidate()                           { image = {}; repaint(); }
+
+    /** Called once per analysis frame. */
+    void advance (float dt)
+    {
+        const auto& e = ui.engine;
+        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+            rowMax[i] = juce::jmax (rowMax[i], e.curveA[i]);
+
+        rowTime += dt;
+        if (rowTime >= rowSeconds)
+        {
+            rowTime = 0.0f;
+            writeRow();
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "SPECTROGRAM");
+        drawCornerNote (g, panel, t, "13 S");
+
+        const auto plot = panel.withTrimmedLeft (12.0f).withTrimmedRight (12.0f).withTrimmedTop (28.0f).withTrimmedBottom (22.0f);
+        if (plot.getWidth() < 8.0f || plot.getHeight() < 8.0f)
+            return;
+
+        g.setFont (uiFont (10.0f));
+        g.setColour (t.dim);
+        for (auto [hz, text] : { std::pair<float, const char*> { 50.0f, "50" }, { 100.0f, "100" }, { 200.0f, "200" }, { 500.0f, "500" },
+                                 { 1000.0f, "1k" }, { 2000.0f, "2k" }, { 5000.0f, "5k" }, { 10000.0f, "10k" } })
+        {
+            const float x = plot.getX() + plot.getWidth() * std::log (hz / SpectrumEngine::minFreq)
+                                                          / std::log (SpectrumEngine::maxFreq / SpectrumEngine::minFreq);
+            g.drawText (text, juce::Rectangle<float> (x - 20.0f, plot.getBottom() + 5.0f, 40.0f, 12.0f), juce::Justification::centred, false);
+        }
+
+        if (image.isNull())
+            return;
+
+        const auto area = plot.toNearestInt();
+        const int firstRows = rows - top;
+        const int split = area.getHeight() * firstRows / rows;
+        constexpr int n = SpectrumEngine::numPoints;
+
+        g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+        g.drawImage (image, area.getX(), area.getY(), area.getWidth(), split, 0, top, n, firstRows);
+        if (top > 0)
+            g.drawImage (image, area.getX(), area.getY() + split, area.getWidth(), area.getHeight() - split, 0, 0, n, top);
+    }
+
+private:
+    static constexpr int   rows = 256;
+    static constexpr float rowSeconds = 0.05f;
+
+    void writeRow()
+    {
+        constexpr int n = SpectrumEngine::numPoints;
+
+        if (image.isNull())
+        {
+            image = juce::Image (juce::Image::RGB, n, rows, false);
+            image.clear (image.getBounds(), ui.theme.panel);
+            top = 0;
+
+            // quiet -> loud: panel, deep accent, accent, near-text
+            const auto& t = ui.theme;
+            juce::ColourGradient map (t.panel, 0.0f, 0.0f, t.a.interpolatedWith (t.text, 0.75f), 1.0f, 0.0f, false);
+            map.addColour (0.30, t.b.interpolatedWith (t.panel, 0.55f));
+            map.addColour (0.58, t.b);
+            map.addColour (0.84, t.a);
+            for (int i = 0; i < 256; ++i)
+                colourMap[(size_t) i] = map.getColourAtPosition ((double) i / 255.0);
+        }
+
+        // The newest row is always `top`; older rows follow, wrapping round.
+        top = (top + rows - 1) % rows;
+        juce::Image::BitmapData row (image, 0, top, n, 1, juce::Image::BitmapData::writeOnly);
+
+        for (int i = 0; i < n; ++i)
+        {
+            // stretch the useful part of the range so quiet and loud separate clearly
+            float v = juce::jlimit (0.0f, 1.0f, (1.0f + rowMax[i] / ui.rangeDb - 0.28f) / 0.52f);
+            v = v * v * (3.0f - 2.0f * v);
+            row.setPixelColour (i, 0, colourMap[(size_t) juce::roundToInt (v * 255.0f)]);
+            rowMax[i] = SpectrumEngine::floorDb;
+        }
+    }
+
+    Ui& ui;
+    juce::Image image;
+    std::array<juce::Colour, 256> colourMap;
+    float rowMax[SpectrumEngine::numPoints] = {};
+    float rowTime = 0.0f;
+    int top = 0;
+};
+
+//==============================================================================
+/** A pair of classic needle VU meters. 0 VU is a sine at the reference level
+    (-18 dBFS by default); the scale and the ~300 ms needle follow the analogue
+    standard, so it reads perceived level, not peaks. */
+class VuView final : public juce::Component
+{
+public:
+    VuView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)   { setOpaque (true); }
+
+    float referenceDb = -18.0f;
+
+    void invalidate()                           { face = {}; repaint(); }
+    void resized() override                     { face = {}; }
+
+    void refresh (float dt)
+    {
+        const float coef = 1.0f - std::exp (-dt / 0.03f);
+        bool moved = false;
+
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            // a sine's RMS sits 3 dB under its peak, and the reference is a sine level
+            const float target = juce::jlimit (-40.0f, 6.0f, meter.vuDb[ch].load (std::memory_order_relaxed) + 3.01f - referenceDb);
+            needle[ch] += (target - needle[ch]) * coef;
+            moved = moved || std::abs (fraction (needle[ch]) - fraction (shown[ch])) > 0.002f;
+        }
+
+        if (moved)
+        {
+            shown[0] = needle[0];
+            shown[1] = needle[1];
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        if (face.isNull() || ! juce::approximatelyEqual (scale, faceScale))
+            renderFace (scale);
+
+        g.drawImage (face, getLocalBounds().toFloat());
+
+        const auto& t = ui.theme;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const auto d = dial (ch);
+            const auto geo = geometry (d);
+
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (d.reduced (1.0f).toNearestInt());
+
+            const float angle = angleFor (shown[ch]);
+            const auto tip = geo.point (angle, geo.radius * 0.95f);
+            g.setColour (shown[ch] > 0.0f ? t.hot : t.text);
+            g.drawLine ({ geo.pivot, tip }, 1.8f);
+            g.setColour (t.text);
+            g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (geo.pivot));
+        }
+    }
+
+private:
+    struct Geometry
+    {
+        juce::Point<float> pivot;
+        float radius = 10.0f;
+        juce::Point<float> point (float angle, float r) const   { return { pivot.x + r * std::sin (angle), pivot.y - r * std::cos (angle) }; }
+    };
+
+    static constexpr float sweep = 0.82f;   // radians either side of straight up
+
+    /** Needle position 0..1. Linear in voltage, as on a real VU scale. */
+    static float fraction (float vu) noexcept
+    {
+        const float lo = 0.1f, hi = 1.41254f;   // -20 VU and +3 VU as voltage ratios
+        return juce::jlimit (-0.04f, 1.03f, (std::pow (10.0f, vu / 20.0f) - lo) / (hi - lo));
+    }
+
+    static float angleFor (float vu) noexcept   { return -sweep + 2.0f * sweep * fraction (vu); }
+
+    juce::Rectangle<float> dial (int channel) const
+    {
+        auto area = getLocalBounds().toFloat().reduced (4.0f).reduced (8.0f).withTrimmedTop (18.0f);
+        if (area.getWidth() >= area.getHeight() * 1.3f)
+        {
+            const float w = (area.getWidth() - 8.0f) * 0.5f;
+            return area.withWidth (w).translated (channel == 0 ? 0.0f : w + 8.0f, 0.0f);
+        }
+        const float h = (area.getHeight() - 8.0f) * 0.5f;
+        return area.withHeight (h).translated (0.0f, channel == 0 ? 0.0f : h + 8.0f);
+    }
+
+    static Geometry geometry (juce::Rectangle<float> d)
+    {
+        Geometry geo;
+        geo.radius = juce::jmax (20.0f, juce::jmin (d.getWidth() * 0.44f / std::sin (sweep), d.getHeight() - 44.0f));
+        geo.pivot = { d.getCentreX(), d.getY() + 30.0f + geo.radius };
+        return geo;
+    }
+
+    void renderFace (float scale)
+    {
+        faceScale = scale;
+        face = juce::Image (juce::Image::RGB, juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)),
+                            juce::jmax (1, juce::roundToInt ((float) getHeight() * scale)), false);
+        juce::Graphics g (face);
+        g.addTransform (juce::AffineTransform::scale (scale));
+
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "VU");
+        drawCornerNote (g, panel, t, "0 VU = " + juce::String (juce::roundToInt (referenceDb)) + " DBFS");
+
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const auto d = dial (ch);
+            const auto geo = geometry (d);
+            if (d.getWidth() < 40.0f || d.getHeight() < 40.0f)
+                continue;
+
+            g.setColour (t.bg.withAlpha (0.55f));
+            g.fillRoundedRectangle (d, 6.0f);
+            g.setColour (t.line.withAlpha (0.8f));
+            g.drawRoundedRectangle (d.reduced (0.5f), 6.0f, 1.0f);
+
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (d.reduced (1.0f).toNearestInt());
+
+            const float arc = geo.radius * 0.84f;
+            juce::Path normal, over;
+            normal.addCentredArc (geo.pivot.x, geo.pivot.y, arc, arc, 0.0f, angleFor (-20.0f), angleFor (0.0f), true);
+            over.addCentredArc (geo.pivot.x, geo.pivot.y, arc, arc, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
+            g.setColour (t.dim);
+            g.strokePath (normal, juce::PathStrokeType (1.5f));
+            g.setColour (t.hot);
+            g.strokePath (over, juce::PathStrokeType (3.5f));
+
+            const bool roomy = geo.radius > 105.0f;
+            g.setFont (uiFont (roomy ? 10.0f : 9.0f));
+            for (auto [vu, text, always] : { std::tuple<float, const char*, bool> { -20.0f, "20", true }, { -10.0f, "10", true },
+                                             { -7.0f, "7", false }, { -5.0f, "5", true }, { -3.0f, "3", true }, { -2.0f, "2", false },
+                                             { -1.0f, "1", false }, { 0.0f, "0", true }, { 1.0f, "1", false }, { 2.0f, "2", false },
+                                             { 3.0f, "3", true } })
+            {
+                const float angle = angleFor (vu);
+                g.setColour (vu > 0.0f ? t.hot : t.dim);
+                g.drawLine ({ geo.point (angle, arc), geo.point (angle, geo.radius * (always ? 0.93f : 0.90f)) }, always ? 1.4f : 1.0f);
+                if (always || roomy)
+                    g.drawText (text, juce::Rectangle<float> (22.0f, 12.0f).withCentre (geo.point (angle, geo.radius * 1.02f)),
+                                juce::Justification::centred, false);
+            }
+
+            g.setColour (t.dim);
+            g.setFont (capsFont (10.0f));
+            g.drawText ("VU", juce::Rectangle<float> (40.0f, 12.0f).withCentre (geo.point (0.0f, geo.radius * 0.52f)), juce::Justification::centred, false);
+            g.drawText (ch == 0 ? "L" : "R", d.reduced (9.0f, 7.0f).removeFromBottom (12.0f), juce::Justification::centredLeft, false);
+        }
+    }
+
+    Ui& ui;
+    LoudnessMeter& meter;
+    juce::Image face;
+    float faceScale = 0.0f;
+    float needle[2] = { -40.0f, -40.0f }, shown[2] = { -40.0f, -40.0f };
 };
 
 //==============================================================================

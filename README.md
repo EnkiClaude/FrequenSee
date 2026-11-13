@@ -38,6 +38,19 @@ Plus L / R true-peak bars and two minutes of loudness history against the target
 it: red where the lows dominate, green for mids, blue for highs, and blends in between (a
 kick with a hat on top reads magenta). Switch it to theme colours in Settings.
 
+**Oscilloscope** – a triggered trace of the last 5 – 100 ms, locked to a zero crossing so a
+steady tone stands still. Follows the spectrum's channel mode (sum, left / right, mid / side).
+
+**Spectrogram** – a scrolling heat map of the last 13 seconds: frequency across, time running
+down, level as colour.
+
+**VU meters** – a pair of classic needle meters with the analogue scale and 300 ms
+ballistics. 0 VU is a sine at -18 dBFS by default (-14 or -20 in Settings).
+
+These three are off by default; switch them on in Settings → Panels.
+
+![All nine panels](docs/panels.png)
+
 ## Arranging the window
 
 - **Resize a panel:** drag the gap between two panels, sideways or up and down.
@@ -45,6 +58,15 @@ kick with a hat on top reads magenta). Switch it to theme colours in Settings.
   right, top or bottom half of another panel, or on the very top or bottom of the window to
   give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
 - **Hide a panel:** Settings → Panels. **Reset layout** puts everything back.
+- **Pop a panel out:** hover its top edge and click the small window icon in its top-right
+  corner. The panel moves into a floating window of its own that you can resize and put on
+  another screen; closing that window docks it again.
+
+Pop-out windows stay open when the host hides or closes the plugin window, so a meter can
+stay on screen while you work on other tracks. **Keep on top** (Settings → Pop-out windows,
+on by default) holds them above other windows. The host owns the main plugin window, so
+that one can only be kept on top by the host itself (or in the standalone app, where the
+setting applies to it too).
 
 The arrangement is saved with the project, like every other setting.
 
@@ -55,9 +77,8 @@ The arrangement is saved with the project, like every other setting.
 **Settings** (top right):
 
 - six themes: Midnight, Aurora, Ember, Neon, Mono, Paper
-- eight spectrum styles: Filled, Line, Bars, Segments (LED matrix), Mirror (level grows out
-  from a centre line; with two channels one takes each half), Stems, Steps and Spectrogram
-  (a scrolling heat map of the last 13 seconds)
+- seven spectrum styles: Filled, Line, Bars, Segments (LED matrix), Mirror (level grows out
+  from a centre line; with two channels one takes each half), Stems and Steps
 - six stereo-field styles: Ridges, Mesh (see-through wireframe), Pins (a dot per band on a
   bar as wide as the band), Arcs (listener at the front, bass close, air far away), Glass
   (translucent ridges, so nothing hides behind the bass) and Blocks

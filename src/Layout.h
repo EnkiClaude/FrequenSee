@@ -5,7 +5,7 @@
 namespace af
 {
 
-enum Panel { pSpectrum = 0, pHistory, pField, pLevels, pStats, pWaveform, numPanels };
+enum Panel { pSpectrum = 0, pHistory, pField, pLevels, pStats, pWaveform, pScope, pSpectrogram, pVu, numPanels };
 
 /** Where each visual sits. The window is a stack of rows; a row is a line of
     columns; a column is a stack of panels. Every size is a relative weight, so
@@ -23,9 +23,9 @@ struct PanelLayout
     static PanelLayout defaults()
     {
         PanelLayout l;
-        l.rows.push_back ({ 0.87f, { { 0.60f, { { pSpectrum, 0.52f }, { pWaveform, 0.21f }, { pHistory, 0.27f } } },
+        l.rows.push_back ({ 0.87f, { { 0.60f, { { pSpectrum, 0.52f }, { pSpectrogram, 0.34f }, { pWaveform, 0.21f }, { pHistory, 0.27f } } },
                                      { 0.04f, { { pLevels, 1.0f } } },
-                                     { 0.36f, { { pField, 1.0f } } } } });
+                                     { 0.36f, { { pField, 0.58f }, { pScope, 0.34f }, { pVu, 0.34f } } } } });
         l.rows.push_back ({ 0.13f, { { 1.0f, { { pStats, 1.0f } } } } });
         return l;
     }
@@ -161,7 +161,29 @@ struct PanelLayout
             }
             l.rows.push_back (std::move (r));
         }
+        l.addMissing();
         return l.isValid() ? l : defaults();
+    }
+
+    /** Layouts saved by an older version lack the newer panels: give each a
+        place at the bottom of the last column of the first row. */
+    void addMissing()
+    {
+        if (rows.empty() || rows.front().columns.empty())
+            return;
+
+        for (int panel = 0; panel < numPanels; ++panel)
+        {
+            int r, c, i;
+            if (locate (panel, r, c, i))
+                continue;
+
+            auto& items = rows.front().columns.back().items;
+            float mean = 0.0f;
+            for (const auto& it : items)
+                mean += it.weight;
+            items.push_back ({ panel, items.empty() ? 1.0f : mean / (float) items.size() });
+        }
     }
 
 private:

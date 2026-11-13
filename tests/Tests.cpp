@@ -198,18 +198,66 @@ bool renderSnapshot (const juce::StringArray& args)
             move (af::pWaveform, w / 4, h - 12);     // waveform full width along the bottom
             processor.setSetting (af::sShowHistory, 0);
         }
+        else if (scenario == 3)
+        {
+            // New panels on, then pop two of them out into their own windows.
+            processor.setSetting (af::sShowScope, 1);
+            processor.setSetting (af::sShowSpectrogram, 1);
+            processor.setSetting (af::sShowVu, 1);
+            view->getWorkspace().applySettings();
+            view->getWorkspace().popOut (af::pVu);
+            view->getWorkspace().popOut (af::pScope);
+        }
+        else if (scenario == 4)
+        {
+            processor.setSetting (af::sShowScope, 1);
+            processor.setSetting (af::sShowSpectrogram, 1);
+            processor.setSetting (af::sShowVu, 1);
+            view->getWorkspace().applySettings();
+        }
         view->resized();
-        view->advanceFrame (0.01f);
+        for (int i = 0; i < 30; ++i)
+        {
+            for (int k = 0; k < 480; ++k)
+                mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+            processor.processBlock (buffer, midi);
+            view->advanceFrame (0.01f);
+        }
     }
 
     const auto paintStart = juce::Time::getMillisecondCounterHiRes();
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     std::printf ("full software repaint at 2x: %.1f ms\n", juce::Time::getMillisecondCounterHiRes() - paintStart);
 
+    auto save = [] (const juce::Image& img, const juce::File& file)
+    {
+        file.deleteFile();
+        juce::FileOutputStream stream (file);
+        return stream.openedOk() && juce::PNGImageFormat().writeImageToStream (img, stream);
+    };
+
     const juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile (args[0]);
-    out.deleteFile();
-    juce::FileOutputStream stream (out);
-    return stream.openedOk() && juce::PNGImageFormat().writeImageToStream (image, stream);
+    bool ok = save (image, out);
+
+    // Popped-out panels are no longer part of the editor: snapshot each one too.
+    auto& workspace = view->getWorkspace();
+    for (int i = 0; i < af::numPanels; ++i)
+        if (workspace.isPopped (i))
+        {
+            auto& panel = workspace.panel (i);
+            std::printf ("popped out: %s (%d x %d)\n", af::Workspace::panelName (i), panel.getWidth(), panel.getHeight());
+            ok = save (panel.createComponentSnapshot (panel.getLocalBounds(), true, 2.0f),
+                       out.getSiblingFile (out.getFileNameWithoutExtension() + "-pop" + juce::String (i) + ".png")) && ok;
+        }
+
+    // Close the plugin window while pop-outs are open: they must survive it,
+    // and go away cleanly with the processor.
+    const bool hadPopouts = workspace.isInUse() && processor.workspace != nullptr;
+    editor.reset();
+    if (hadPopouts)
+        std::printf ("after closing the editor: workspace %s\n", processor.workspace != nullptr ? "kept (pop-outs open)" : "released");
+
+    return ok;
 }
 }
 

@@ -3,6 +3,8 @@
 #include "PluginProcessor.h"
 #include "ui/Views.h"
 
+class FrequenSeeEditor;
+
 namespace af
 {
 
@@ -51,6 +53,9 @@ public:
 
     std::function<void()> onChange, onResetLayout;
 
+    /** One column normally; two when the list would not fit the height. */
+    int preferredWidth (int height) const;
+
 private:
     struct Row
     {
@@ -60,11 +65,13 @@ private:
     };
 
     int rowAt (juce::Point<int>) const;
+    float totalUnits() const;
+    int columnsFor (int height) const;
 
     Ui& ui;
     FrequenSeeProcessor& processor;
     std::vector<Row> rows;
-    int hovered = -1;
+    int hovered = -1, columns = 1;
 };
 
 //==============================================================================
@@ -99,13 +106,15 @@ public:
     void apply (const Drop&, int source);
 
     std::function<void()> onLayoutChanged;
+    std::function<void (int)> onPopOut;   // the pop-out button of a panel was clicked
 
 private:
     enum class Mode { idle, resizing, pressed, moving };
 
     int splitterAt (juce::Point<int>) const;
     int handleAt (juce::Point<int>) const;
-    void setHover (int splitter, int handle);
+    juce::Rectangle<int> popButton (int panel) const;
+    void setHover (int splitter, int handle, bool onButton);
 
     Ui& ui;
     PanelLayout& layout;
@@ -115,50 +124,107 @@ private:
 
     Mode mode = Mode::idle;
     int hoverSplitter = -1, hoverHandle = -1, source = -1;
+    bool hoverButton = false;
     Splitter active;
     float startA = 0.0f, startB = 0.0f;
     Drop drop;
 };
 
+//==============================================================================
+/** Everything that is drawn: the shared view state, the analysis timer, all
+    the panels and their pop-out windows.
+
+    It belongs to the processor, not the editor, and stays alive while either
+    the plugin window or any pop-out window is open. That is what lets a
+    popped-out meter stay on screen after the host hides the plugin window. */
+class Workspace final : private juce::Timer
+{
+public:
+    explicit Workspace (FrequenSeeProcessor&);
+    ~Workspace() override;
+
+    juce::Component& panel (int index);
+    static const char* panelName (int index);
+
+    bool isPopped (int index) const                     { return windows[(size_t) index] != nullptr; }
+    bool isInUse() const;
+
+    /** Panels that are switched on and not in a window of their own. */
+    std::array<bool, numPanels> dockedPanels() const;
+
+    void popOut (int index);
+    void dock (int index);
+    void setEditor (FrequenSeeEditor* e)                { editor = e; }
+
+    void applySettings();
+
+    /** Advances all displays by `dt` seconds. Normally driven by the timer. */
+    void advanceFrame (float dt);
+
+    Ui ui;
+    juce::LookAndFeel_V4 lookAndFeel;
+    bool frozen = false;
+
+private:
+    class Window;
+
+    void timerCallback() override;
+    void closePopout (int index);
+
+    FrequenSeeProcessor& processor;
+    FrequenSeeEditor* editor = nullptr;
+
+    SpectrumView spectrum { ui };
+    FieldView field;
+    LevelView levels;
+    HistoryView history;
+    WaveformView waveform;
+    StatsView stats;
+    ScopeView scope { ui };
+    SpectrogramView spectrogram { ui };
+    VuView vu;
+
+    std::array<std::unique_ptr<Window>, numPanels> windows;
+
+    double lastTime = 0.0;
+    int frame = 0, slowDivider = 6, seenStateVersion = -1, spectrogramLook = -1;
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE (Workspace)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Workspace)
+};
+
 } // namespace af
 
 //==============================================================================
-class FrequenSeeEditor final : public juce::AudioProcessorEditor,
-                                 private juce::Timer
+/** The plugin window: header, settings and whichever panels are docked. */
+class FrequenSeeEditor final : public juce::AudioProcessorEditor
 {
 public:
-    explicit FrequenSeeEditor (FrequenSeeProcessor&);
+    FrequenSeeEditor (FrequenSeeProcessor&, af::Workspace&);
     ~FrequenSeeEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void parentHierarchyChanged() override;
 
-    /** Advances all displays by `dt` seconds. Normally driven by the timer. */
-    void advanceFrame (float dt);
+    void advanceFrame (float dt)                        { workspace.advanceFrame (dt); }
     void setSettingsVisible (bool);
     af::LayoutOverlay& getLayoutOverlay()               { return overlay; }
+    af::Workspace& getWorkspace()                       { return workspace; }
+
+    /** Called by the workspace when a panel was popped out, docked or toggled. */
+    void panelsChanged();
 
 private:
-    void timerCallback() override;
-    void applySettings();
+    void applyWindowOptions();
 
     FrequenSeeProcessor& processor;
-    af::Ui ui;
-    juce::LookAndFeel_V4 lookAndFeel;
+    af::Workspace& workspace;
+    af::Ui& ui;
 
-    af::SpectrumView spectrum { ui };
-    af::FieldView field;
-    af::LevelView levels;
-    af::HistoryView history;
-    af::WaveformView waveform;
-    af::StatsView stats;
     af::HeaderButton resetButton { ui, "RESET" }, freezeButton { ui, "FREEZE" }, settingsButton { ui, "SETTINGS" };
     af::SettingsPanel settingsPanel;
     af::LayoutOverlay overlay;
-
-    double lastTime = 0.0;
-    int frame = 0, slowDivider = 6, seenStateVersion = -1;
-    bool frozen = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FrequenSeeEditor)
 };

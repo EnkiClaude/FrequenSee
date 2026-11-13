@@ -17,8 +17,10 @@ enum Setting
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
-    sWaveColour,
-    sShowSpectrum, sShowField, sShowWaveform, sShowHistory, sShowLevels, sShowStats,
+    sWaveColour, sScopeTime, sVuRef,
+    sShowSpectrum, sShowField, sShowWaveform, sShowScope, sShowSpectrogram, sShowVu,
+    sShowHistory, sShowLevels, sShowStats,
+    sPopTop,
     sCount
 };
 
@@ -33,6 +35,8 @@ struct SettingInfo
 
 const std::array<SettingInfo, sCount>& settingInfos();
 
+class Workspace;
+
 } // namespace af
 
 //==============================================================================
@@ -40,6 +44,7 @@ class FrequenSeeProcessor final : public juce::AudioProcessor
 {
 public:
     FrequenSeeProcessor();
+    ~FrequenSeeProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -79,6 +84,12 @@ public:
     std::atomic<int> stateVersion { 0 };   // bumped when a host restores state
     int editorWidth = 1040, editorHeight = 640;
     af::PanelLayout layout = af::PanelLayout::defaults();   // message thread only
+
+    /** The views and their pop-out windows. Lives while the editor or any
+        pop-out window is open, so pop-outs outlast the plugin window. */
+    std::unique_ptr<af::Workspace> workspace;
+    void releaseWorkspaceIfUnused();
+    std::array<juce::Rectangle<int>, af::numPanels> popoutBounds;   // last position of each pop-out
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;

@@ -21,20 +21,70 @@ SettingsPanel::SettingsPanel (Ui& u, FrequenSeeProcessor& p) : ui (u), processor
     rows.push_back ({ -2, "Reset layout", {} });
 }
 
-void SettingsPanel::resized()
+namespace
 {
-    // Rows shrink a little on small windows so the whole list always fits.
-    const float available = (float) getHeight() - 20.0f;
+constexpr int settingsColumnWidth = 250;
+constexpr float headingUnits = 1.35f;
+}
+
+float SettingsPanel::totalUnits() const
+{
     float units = 0.0f;
     for (const auto& r : rows)
-        units += r.setting == -1 ? 1.35f : 1.0f;
+        units += r.setting == -1 ? headingUnits : 1.0f;
+    return units;
+}
 
-    const float unit = juce::jlimit (16.0f, 30.0f, available / units);
-    float y = 10.0f;
-    for (auto& r : rows)
+int SettingsPanel::columnsFor (int height) const
+{
+    return ((float) height - 20.0f) / totalUnits() < 17.0f ? 2 : 1;
+}
+
+int SettingsPanel::preferredWidth (int height) const
+{
+    return settingsColumnWidth * columnsFor (height);
+}
+
+void SettingsPanel::resized()
+{
+    columns = columnsFor (getHeight());
+
+    // With two columns, break at the section heading nearest the half-way point.
+    int breakRow = (int) rows.size();
+    if (columns == 2)
     {
-        const float h = unit * (r.setting == -1 ? 1.35f : 1.0f);
-        r.bounds = juce::Rectangle<float> (0.0f, y, (float) getWidth(), h).toNearestInt();
+        const float half = totalUnits() * 0.5f;
+        float units = 0.0f, best = 1.0e9f;
+        for (int i = 0; i < (int) rows.size(); ++i)
+        {
+            if (rows[(size_t) i].setting == -1 && i > 0 && std::abs (units - half) < best)
+            {
+                best = std::abs (units - half);
+                breakRow = i;
+            }
+            units += rows[(size_t) i].setting == -1 ? headingUnits : 1.0f;
+        }
+    }
+
+    float tallest = 0.0f, units = 0.0f;
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        if (i == breakRow) { tallest = units; units = 0.0f; }
+        units += rows[(size_t) i].setting == -1 ? headingUnits : 1.0f;
+    }
+    tallest = juce::jmax (tallest, units);
+
+    // Rows shrink a little on small windows so the whole list always fits.
+    const float unit = juce::jlimit (14.0f, 30.0f, ((float) getHeight() - 20.0f) / tallest);
+    const float width = (float) getWidth() / (float) columns;
+    float x = 0.0f, y = 10.0f;
+
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        if (i == breakRow) { x = width; y = 10.0f; }
+        auto& r = rows[(size_t) i];
+        const float h = unit * (r.setting == -1 ? headingUnits : 1.0f);
+        r.bounds = juce::Rectangle<float> (x, y, width, h).toNearestInt();
         y += h;
     }
 }
@@ -47,6 +97,8 @@ void SettingsPanel::paint (juce::Graphics& g)
     g.fillAll (t.panel);
     g.setColour (t.line);
     g.fillRect (0, 0, 1, getHeight());
+    if (columns == 2)
+        g.fillRect (getWidth() / 2, 12, 1, getHeight() - 24);
 
     for (int i = 0; i < (int) rows.size(); ++i)
     {
@@ -189,24 +241,31 @@ int LayoutOverlay::handleAt (juce::Point<int> p) const
     return -1;
 }
 
+juce::Rectangle<int> LayoutOverlay::popButton (int panel) const
+{
+    return arrangement.bounds[(size_t) panel].reduced (4).removeFromTop (handleHeight).removeFromRight (26);
+}
+
 bool LayoutOverlay::hitTest (int x, int y)
 {
     return mode != Mode::idle || splitterAt ({ x, y }) >= 0 || handleAt ({ x, y }) >= 0;
 }
 
-void LayoutOverlay::setHover (int splitter, int handle)
+void LayoutOverlay::setHover (int splitter, int handle, bool onButton)
 {
-    if (splitter == hoverSplitter && handle == hoverHandle)
+    if (splitter == hoverSplitter && handle == hoverHandle && onButton == hoverButton)
         return;
 
     hoverSplitter = splitter;
     hoverHandle = handle;
+    hoverButton = onButton;
 
     if (splitter >= 0)
         setMouseCursor (arrangement.splitters[(size_t) splitter].isHorizontalDrag() ? juce::MouseCursor::LeftRightResizeCursor
                                                                                    : juce::MouseCursor::UpDownResizeCursor);
     else
-        setMouseCursor (handle >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+        setMouseCursor (onButton ? juce::MouseCursor::PointingHandCursor
+                                 : (handle >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor));
 
     repaint();
 }
@@ -214,13 +273,14 @@ void LayoutOverlay::setHover (int splitter, int handle)
 void LayoutOverlay::mouseMove (const juce::MouseEvent& e)
 {
     const int splitter = splitterAt (e.getPosition());
-    setHover (splitter, splitter >= 0 ? -1 : handleAt (e.getPosition()));
+    const int handle = splitter >= 0 ? -1 : handleAt (e.getPosition());
+    setHover (splitter, handle, handle >= 0 && popButton (handle).contains (e.getPosition()));
 }
 
 void LayoutOverlay::mouseExit (const juce::MouseEvent&)
 {
     if (mode == Mode::idle)
-        setHover (-1, -1);
+        setHover (-1, -1, false);
 }
 
 void LayoutOverlay::mouseDown (const juce::MouseEvent& e)
@@ -270,21 +330,28 @@ void LayoutOverlay::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
-void LayoutOverlay::mouseUp (const juce::MouseEvent&)
+void LayoutOverlay::mouseUp (const juce::MouseEvent& e)
 {
     const bool moved = mode == Mode::moving && drop.valid;
     if (moved)
         apply (drop, source);
 
+    // a plain click (no drag) on the corner button pops the panel out
+    const int popped = mode == Mode::pressed && source >= 0 && popButton (source).contains (e.getPosition()) ? source : -1;
+
     mode = Mode::idle;
     drop = {};
     source = -1;
     hoverSplitter = hoverHandle = -1;
+    hoverButton = false;
     setMouseCursor (juce::MouseCursor::NormalCursor);
 
     if (moved && onLayoutChanged)
         onLayoutChanged();
     repaint();
+
+    if (popped >= 0 && onPopOut)
+        onPopOut (popped);
 }
 
 LayoutOverlay::Drop LayoutOverlay::dropAt (juce::Point<int> p, int sourcePanel) const
@@ -375,81 +442,203 @@ void LayoutOverlay::paint (juce::Graphics& g)
         for (int i = -1; i <= 1; ++i)
             for (int j = 0; j < 2; ++j)
                 g.fillEllipse (b.getCentreX() + (float) i * 6.0f - 1.25f, b.getY() + 6.0f + (float) j * 5.0f, 2.5f, 2.5f);
+
+        // pop-out button: a little window with an arrow leaving its corner
+        const auto icon = popButton (hoverHandle).toFloat().withSizeKeepingCentre (11.0f, 11.0f).translated (0.0f, 1.0f);
+        g.setColour (hoverButton ? t.a : t.dim);
+        juce::Path p;
+        p.startNewSubPath (icon.getX() + 5.0f, icon.getY() + 2.0f);
+        p.lineTo (icon.getX(), icon.getY() + 2.0f);
+        p.lineTo (icon.getX(), icon.getBottom());
+        p.lineTo (icon.getRight() - 2.0f, icon.getBottom());
+        p.lineTo (icon.getRight() - 2.0f, icon.getBottom() - 5.0f);
+        p.startNewSubPath (icon.getX() + 5.0f, icon.getBottom() - 5.0f);
+        p.lineTo (icon.getRight(), icon.getY());
+        p.startNewSubPath (icon.getRight() - 4.5f, icon.getY());
+        p.lineTo (icon.getRight(), icon.getY());
+        p.lineTo (icon.getRight(), icon.getY() + 4.5f);
+        g.strokePath (p, juce::PathStrokeType (1.3f));
     }
 }
 
 } // namespace af
 
 //==============================================================================
+namespace af
+{
+
 namespace
 {
-constexpr int headerHeight = 40, settingsWidth = 250;
+struct PanelInfo
+{
+    const char* name;
+    Setting show;
+    int width, height, minWidth, minHeight;   // of its pop-out window
+};
+
+const PanelInfo& panelInfo (int index)
+{
+    static const PanelInfo infos[numPanels] = {
+        { "Spectrum",         sShowSpectrum,    680, 380, 320, 180 },
+        { "Loudness history", sShowHistory,     620, 240, 280, 130 },
+        { "Stereo field",     sShowField,       440, 460, 240, 220 },
+        { "Levels",           sShowLevels,      110, 380,  70, 160 },
+        { "Readouts",         sShowStats,       900, 120, 180,  70 },
+        { "Waveform",         sShowWaveform,    720, 180, 260, 100 },
+        { "Oscilloscope",     sShowScope,       520, 300, 220, 140 },
+        { "Spectrogram",      sShowSpectrogram, 620, 340, 260, 160 },
+        { "VU meters",        sShowVu,          520, 260, 200, 150 },
+    };
+    return infos[index];
+}
 }
 
-FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p)
-    : AudioProcessorEditor (&p),
-      processor (p),
+/** A floating window holding one panel. Closing it puts the panel back. */
+class Workspace::Window final : public juce::DocumentWindow
+{
+public:
+    Window (Workspace& w, int panelIndex, juce::Colour background)
+        : DocumentWindow (juce::String ("FrequenSee - ") + panelInfo (panelIndex).name, background, DocumentWindow::closeButton),
+          owner (w), index (panelIndex)
+    {
+        setUsingNativeTitleBar (true);
+        setResizable (true, false);
+        const auto& info = panelInfo (panelIndex);
+        setResizeLimits (info.minWidth, info.minHeight, 4000, 3000);
+    }
+
+    void closeButtonPressed() override
+    {
+        // Not from inside this callback: docking deletes this window.
+        juce::MessageManager::callAsync ([weak = juce::WeakReference<Workspace> (&owner), panelIndex = index]
+        {
+            if (weak != nullptr)
+                weak->closePopout (panelIndex);
+        });
+    }
+
+private:
+    Workspace& owner;
+    int index;
+};
+
+//==============================================================================
+Workspace::Workspace (FrequenSeeProcessor& p)
+    : processor (p),
       field (ui, p.meter),
       levels (ui, p.meter),
       history (ui, p.meter),
       waveform (ui, p.waveform),
       stats (ui, p.meter),
-      settingsPanel (ui, p),
-      overlay (ui, p.layout)
+      vu (ui, p.meter)
 {
-    setOpaque (true);
-    setLookAndFeel (&lookAndFeel);
+    for (int i = 0; i < numPanels; ++i)
+        panel (i).setLookAndFeel (&lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &spectrum, &field, &levels, &history, &stats, &waveform,
-                                                             &resetButton, &freezeButton, &settingsButton })
-        addAndMakeVisible (c);
-    addAndMakeVisible (overlay);
-    addChildComponent (settingsPanel);
-
-    resetButton.onClick = [this]
-    {
-        processor.meter.requestReset();
-    };
-    freezeButton.onClick = [this]
-    {
-        frozen = ! frozen;
-        freezeButton.setActive (frozen);
-    };
-    settingsButton.onClick = [this] { setSettingsVisible (! settingsPanel.isVisible()); };
-    settingsPanel.onChange = [this] { applySettings(); };
-    settingsPanel.onResetLayout = [this]
-    {
-        processor.layout = af::PanelLayout::defaults();
-        resized();
-        repaint();
-    };
-    overlay.onLayoutChanged = [this]
-    {
-        resized();
-        repaint();
-    };
-
-    // Read the saved size first: anything below that lays the window out stores its size.
-    const int width = processor.editorWidth, height = processor.editorHeight;
     applySettings();
-    setResizable (true, true);
-    setResizeLimits (780, 600, 3200, 2000);
-    setSize (width, height);
-
     processor.editorOpen.store (true);
     lastTime = juce::Time::getMillisecondCounterHiRes();
 }
 
-FrequenSeeEditor::~FrequenSeeEditor()
+Workspace::~Workspace()
 {
     stopTimer();
     processor.editorOpen.store (false);
-    setLookAndFeel (nullptr);
+
+    for (int i = 0; i < numPanels; ++i)
+    {
+        if (auto& window = windows[(size_t) i])
+        {
+            processor.popoutBounds[(size_t) i] = window->getBounds();
+            window->clearContentComponent();
+            window.reset();
+        }
+        panel (i).setLookAndFeel (nullptr);
+    }
 }
 
-void FrequenSeeEditor::applySettings()
+juce::Component& Workspace::panel (int index)
 {
-    using namespace af;
+    juce::Component* const panels[numPanels] = { &spectrum, &history, &field, &levels, &stats, &waveform, &scope, &spectrogram, &vu };
+    return *panels[index];
+}
+
+const char* Workspace::panelName (int index)            { return panelInfo (index).name; }
+
+bool Workspace::isInUse() const
+{
+    if (editor != nullptr)
+        return true;
+    for (const auto& w : windows)
+        if (w != nullptr)
+            return true;
+    return false;
+}
+
+std::array<bool, numPanels> Workspace::dockedPanels() const
+{
+    std::array<bool, numPanels> docked {};
+    for (int i = 0; i < numPanels; ++i)
+        docked[(size_t) i] = processor.getSetting (panelInfo (i).show) != 0 && ! isPopped (i);
+    return docked;
+}
+
+void Workspace::popOut (int index)
+{
+    if (isPopped (index))
+    {
+        windows[(size_t) index]->toFront (true);
+        return;
+    }
+
+    auto& content = panel (index);
+    if (auto* parent = content.getParentComponent())
+        parent->removeChildComponent (&content);
+
+    auto window = std::make_unique<Window> (*this, index, ui.theme.bg);
+    content.setVisible (true);
+    window->setContentNonOwned (&content, false);
+
+    const auto saved = processor.popoutBounds[(size_t) index];
+    if (saved.isEmpty())
+        window->centreWithSize (panelInfo (index).width, panelInfo (index).height);
+    else
+        window->setBoundsConstrained (saved);
+
+    window->setAlwaysOnTop (processor.getSetting (sPopTop) != 0);
+    window->setVisible (true);
+    windows[(size_t) index] = std::move (window);
+
+    if (editor != nullptr)
+        editor->panelsChanged();
+}
+
+void Workspace::dock (int index)
+{
+    auto& window = windows[(size_t) index];
+    if (window == nullptr)
+        return;
+
+    processor.popoutBounds[(size_t) index] = window->getBounds();
+    window->clearContentComponent();
+    window.reset();
+    panel (index).setVisible (false);
+
+    if (editor != nullptr)
+        editor->panelsChanged();
+}
+
+void Workspace::closePopout (int index)
+{
+    dock (index);
+
+    // With the plugin window closed too, nothing is left to show.
+    if (! isInUse())
+        processor.releaseWorkspaceIfUnused();   // deletes this: must stay the last statement
+}
+
+void Workspace::applySettings()
+{
     seenStateVersion = processor.stateVersion.load();
     auto get = [this] (Setting s) { return processor.getSetting (s); };
 
@@ -472,6 +661,8 @@ void FrequenSeeEditor::applySettings()
 
     spectrum.showPeaks = get (sPeakHold) != 0;
     spectrum.midSideLegend = get (sChannels) == SpectrumEngine::midSide;
+    scope.windowMs = std::array<float, 4> { 5.0f, 20.0f, 50.0f, 100.0f }[(size_t) get (sScopeTime)];
+    vu.referenceDb = std::array<float, 3> { -14.0f, -18.0f, -20.0f }[(size_t) get (sVuRef)];
 
     const auto& t = ui.theme;
     lookAndFeel.setColour (juce::PopupMenu::backgroundColourId, t.panel.brighter (0.04f));
@@ -485,20 +676,38 @@ void FrequenSeeEditor::applySettings()
     startTimerHz (fps);
 
     spectrum.invalidate();
+    vu.invalidate();
+
+    // The spectrogram's history is drawn in theme colours at a fixed range,
+    // so it only has to start again when one of those changes.
+    const int look = get (sTheme) * 8 + get (sRange);
+    if (look != spectrogramLook)
+    {
+        spectrogramLook = look;
+        spectrogram.invalidate();
+    }
     stats.refresh (true);
-    resized();   // panels may have been switched on or off
-    repaint();
+
+    for (int i = 0; i < numPanels; ++i)
+    {
+        panel (i).repaint();
+        if (! isPopped (i))
+            continue;
+
+        if (get (panelInfo (i).show) == 0)   // switched off while popped out
+        {
+            dock (i);
+            continue;
+        }
+        windows[(size_t) i]->setBackgroundColour (t.bg);
+        windows[(size_t) i]->setAlwaysOnTop (get (sPopTop) != 0);
+    }
+
+    if (editor != nullptr)
+        editor->panelsChanged();
 }
 
-void FrequenSeeEditor::setSettingsVisible (bool show)
-{
-    settingsPanel.setVisible (show);
-    settingsButton.setActive (show);
-    if (show)
-        settingsPanel.toFront (false);
-}
-
-void FrequenSeeEditor::timerCallback()
+void Workspace::timerCallback()
 {
     const double now = juce::Time::getMillisecondCounterHiRes();
     const float dt = (float) juce::jlimit (0.001, 0.1, (now - lastTime) * 0.001);
@@ -506,21 +715,26 @@ void FrequenSeeEditor::timerCallback()
     advanceFrame (dt);
 }
 
-void FrequenSeeEditor::advanceFrame (float dt)
+void Workspace::advanceFrame (float dt)
 {
     if (processor.stateVersion.load() != seenStateVersion)
         applySettings();
 
+    const double rate = processor.analysisRate.load();
+    scope.sampleRate = rate;
+
     // Nothing is repainted while the signal is silent and the displays have settled.
-    if (! frozen && ui.engine.update (processor.fifo, processor.analysisRate.load(), dt))
+    if (! frozen && ui.engine.update (processor.fifo, rate, dt))
     {
         field.advance (dt);
-        spectrum.advance (dt);
+        spectrogram.advance (dt);
         spectrum.repaint();
         field.repaint();
+        scope.repaint();
     }
 
     levels.refresh();
+    vu.refresh (dt);
     if (! frozen)
         waveform.refresh();
 
@@ -529,6 +743,106 @@ void FrequenSeeEditor::advanceFrame (float dt)
         stats.refresh();
         history.refresh();
     }
+}
+
+} // namespace af
+
+//==============================================================================
+namespace
+{
+constexpr int headerHeight = 40;
+}
+
+FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
+    : AudioProcessorEditor (&p),
+      processor (p),
+      workspace (w),
+      ui (w.ui),
+      settingsPanel (ui, p),
+      overlay (ui, p.layout)
+{
+    setOpaque (true);
+    setLookAndFeel (&workspace.lookAndFeel);
+
+    for (auto* c : std::initializer_list<juce::Component*> { &resetButton, &freezeButton, &settingsButton, &overlay })
+        addAndMakeVisible (c);
+    addChildComponent (settingsPanel);
+
+    resetButton.onClick = [this] { processor.meter.requestReset(); };
+    freezeButton.setActive (workspace.frozen);
+    freezeButton.onClick = [this]
+    {
+        workspace.frozen = ! workspace.frozen;
+        freezeButton.setActive (workspace.frozen);
+    };
+    settingsButton.onClick = [this] { setSettingsVisible (! settingsPanel.isVisible()); };
+    settingsPanel.onChange = [this] { workspace.applySettings(); };
+    settingsPanel.onResetLayout = [this]
+    {
+        processor.layout = af::PanelLayout::defaults();
+        panelsChanged();
+    };
+    overlay.onLayoutChanged = [this] { panelsChanged(); };
+    overlay.onPopOut = [this] (int panel) { workspace.popOut (panel); };
+
+    // Read the saved size first: laying the window out stores its size.
+    const int width = processor.editorWidth, height = processor.editorHeight;
+    workspace.setEditor (this);
+    panelsChanged();
+    setResizable (true, true);
+    setResizeLimits (780, 600, 3200, 2000);
+    setSize (width, height);
+}
+
+FrequenSeeEditor::~FrequenSeeEditor()
+{
+    for (int i = 0; i < af::numPanels; ++i)
+        if (! workspace.isPopped (i))
+            removeChildComponent (&workspace.panel (i));
+
+    workspace.setEditor (nullptr);
+    setLookAndFeel (nullptr);
+    processor.releaseWorkspaceIfUnused();   // pop-out windows, if any, keep it alive
+}
+
+void FrequenSeeEditor::panelsChanged()
+{
+    for (int i = 0; i < af::numPanels; ++i)
+    {
+        auto& panel = workspace.panel (i);
+        if (! workspace.isPopped (i) && panel.getParentComponent() != this)
+            addChildComponent (panel);
+    }
+
+    overlay.toFront (false);
+    if (settingsPanel.isVisible())
+        settingsPanel.toFront (false);
+
+    applyWindowOptions();
+    resized();
+    repaint();
+}
+
+void FrequenSeeEditor::parentHierarchyChanged()
+{
+    applyWindowOptions();
+}
+
+void FrequenSeeEditor::applyWindowOptions()
+{
+    // A host owns the plugin window, so "keep on top" can only apply to it
+    // when running as the standalone app. Pop-out windows are always ours.
+    if (juce::JUCEApplicationBase::isStandaloneApp())
+        if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
+            top->setAlwaysOnTop (processor.getSetting (af::sPopTop) != 0);
+}
+
+void FrequenSeeEditor::setSettingsVisible (bool show)
+{
+    settingsPanel.setVisible (show);
+    settingsButton.setActive (show);
+    if (show)
+        settingsPanel.toFront (false);
 }
 
 void FrequenSeeEditor::paint (juce::Graphics& g)
@@ -558,23 +872,17 @@ void FrequenSeeEditor::resized()
     freezeButton.setBounds (header.removeFromRight (64));
     resetButton.setBounds (header.removeFromRight (56));
 
-    settingsPanel.setBounds (area.removeFromRight (settingsWidth).withTrimmedBottom (4));
+    settingsPanel.setBounds (area.removeFromRight (settingsPanel.preferredWidth (area.getHeight() - 4)).withTrimmedBottom (4));
     area = getLocalBounds().withTrimmedTop (headerHeight).reduced (6, 0).withTrimmedBottom (6);
 
-    using namespace af;
-    const std::array<bool, numPanels> visible { processor.getSetting (sShowSpectrum) != 0,
-                                                processor.getSetting (sShowHistory) != 0,
-                                                processor.getSetting (sShowField) != 0,
-                                                processor.getSetting (sShowLevels) != 0,
-                                                processor.getSetting (sShowStats) != 0,
-                                                processor.getSetting (sShowWaveform) != 0 };
-    juce::Component* const panels[numPanels] = { &spectrum, &history, &field, &levels, &stats, &waveform };
-
-    auto arrangement = arrange (processor.layout, visible, area);
-    for (int i = 0; i < numPanels; ++i)
+    const auto visible = workspace.dockedPanels();
+    auto arrangement = af::arrange (processor.layout, visible, area);
+    for (int i = 0; i < af::numPanels; ++i)
     {
-        panels[i]->setVisible (visible[(size_t) i]);
-        panels[i]->setBounds (arrangement.bounds[(size_t) i]);
+        if (workspace.isPopped (i))
+            continue;
+        workspace.panel (i).setVisible (visible[(size_t) i]);
+        workspace.panel (i).setBounds (arrangement.bounds[(size_t) i]);
     }
 
     overlay.setBounds (getLocalBounds());

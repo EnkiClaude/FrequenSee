@@ -87,6 +87,21 @@ public:
     void setPeakHold (bool on) noexcept            { peakHold = on; }
 
     bool hasSecondCurve() const noexcept           { return mode != stereo; }
+    Mode getMode() const noexcept                  { return mode; }
+
+    static constexpr int maxLatest = 8192;
+
+    /** Copies the newest `n` samples (n <= maxLatest), oldest first. */
+    void copyLatest (float* l, float* r, int n) const noexcept
+    {
+        const int start = (ringPos - n + ringSize) & (ringSize - 1);
+        for (int i = 0; i < n; ++i)
+        {
+            const auto idx = (size_t) ((start + i) & (ringSize - 1));
+            l[i] = ringL[idx];
+            r[i] = ringR[idx];
+        }
+    }
 
     static float pointFrequency (int i) noexcept
     {

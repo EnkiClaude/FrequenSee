@@ -87,6 +87,16 @@ inline juce::Rectangle<float> drawPanel (juce::Graphics& g, juce::Rectangle<int>
     return panel;
 }
 
+/** Small right-hand caption in a panel's title row. It stops short of the
+    corner, which is where the pop-out button appears. */
+inline void drawCornerNote (juce::Graphics& g, juce::Rectangle<float> panel, const Theme& t, const juce::String& text)
+{
+    g.setColour (t.dim);
+    g.setFont (capsFont());
+    g.drawText (text, panel.reduced (12.0f, 9.0f).withTrimmedRight (22.0f).removeFromTop (12.0f),
+                juce::Justification::centredRight, false);
+}
+
 inline void drawTitle (juce::Graphics& g, juce::Rectangle<float> panel, const Theme& t, const juce::String& title)
 {
     g.setColour (t.dim);

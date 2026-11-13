@@ -8,7 +8,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
 {
     static const std::array<SettingInfo, sCount> infos {{
         { "theme",       "Theme",         "Appearance", { "Midnight", "Aurora", "Ember", "Neon", "Mono", "Paper" }, 0 },
-        { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars", "Segments", "Mirror", "Stems", "Steps", "Spectrogram" }, 0 },
+        { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars", "Segments", "Mirror", "Stems", "Steps" }, 0 },
         { "glow",        "Glow",          "Appearance", { "Off", "On" }, 1 },
         { "fps",         "Frame rate",    "Appearance", { "30 fps", "60 fps" }, 1 },
 
@@ -26,14 +26,21 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Streaming", "-16 LUFS  Podcast", "-23 LUFS  Broadcast" }, 1 },
         { "resetonplay", "Reset on play", "Loudness",   { "Off", "On" }, 0 },
 
-        { "wavecolour",  "Colour",        "Waveform",   { "Spectral", "Theme" }, 0 },
+        { "wavecolour",  "Waveform colour", "Meters",   { "Spectral", "Theme" }, 0 },
+        { "scopetime",   "Oscilloscope",  "Meters",     { "5 ms", "20 ms", "50 ms", "100 ms" }, 1 },
+        { "vuref",       "0 VU",          "Meters",     { "-14 dBFS", "-18 dBFS", "-20 dBFS" }, 1 },
 
         { "showspectrum", "Spectrum",        "Panels", { "Off", "On" }, 1 },
         { "showfield",    "Stereo field",    "Panels", { "Off", "On" }, 1 },
         { "showwaveform", "Waveform",        "Panels", { "Off", "On" }, 1 },
+        { "showscope",    "Oscilloscope",    "Panels", { "Off", "On" }, 0 },
+        { "showspectrogram", "Spectrogram",  "Panels", { "Off", "On" }, 0 },
+        { "showvu",       "VU meters",       "Panels", { "Off", "On" }, 0 },
         { "showhistory",  "Loudness history", "Panels", { "Off", "On" }, 1 },
         { "showlevels",   "Level meters",    "Panels", { "Off", "On" }, 1 },
         { "showstats",    "Readouts",        "Panels", { "Off", "On" }, 1 },
+
+        { "poptop",       "Keep on top",     "Pop-out windows", { "Off", "On" }, 1 },
     }};
     return infos;
 }
@@ -148,9 +155,22 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
     }
 }
 
+FrequenSeeProcessor::~FrequenSeeProcessor()
+{
+    workspace.reset();   // closes any pop-out windows that are still open
+}
+
 juce::AudioProcessorEditor* FrequenSeeProcessor::createEditor()
 {
-    return new FrequenSeeEditor (*this);
+    if (workspace == nullptr)
+        workspace = std::make_unique<af::Workspace> (*this);
+    return new FrequenSeeEditor (*this, *workspace);
+}
+
+void FrequenSeeProcessor::releaseWorkspaceIfUnused()
+{
+    if (workspace != nullptr && ! workspace->isInUse())
+        workspace.reset();
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

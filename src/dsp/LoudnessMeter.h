@@ -68,10 +68,9 @@ public:
                 hopEnergy += kWeightedEnergy (s, x, chunk);
             }
 
-            if (channels > 1)
             {
                 const float* l = in[0] + pos;
-                const float* r = in[1] + pos;
+                const float* r = in[channels > 1 ? 1 : 0] + pos;
                 float ll = 0.0f, rr = 0.0f, lr = 0.0f;
                 for (int i = 0; i < chunk; ++i)
                 {
@@ -99,6 +98,18 @@ public:
             const int src = ch < channels ? ch : 0;
             peakLin[ch] = std::max (blockPeak[src], peakLin[ch] * decay);
             peakDb[ch].store (toDb (peakLin[ch]), std::memory_order_relaxed);
+        }
+
+        // VU: mean square with a ~65 ms time constant, which reaches 99% of a
+        // step in about 300 ms like the needle of a classic meter.
+        {
+            const double a = 1.0 - std::exp (-dt / 0.065);
+            const double n = 1.0 / (double) std::max (1, numSamples);
+            vuMs[0] += a * (sLL * n - vuMs[0]);
+            vuMs[1] += a * (sRR * n - vuMs[1]);
+            for (int ch = 0; ch < 2; ++ch)
+                vuDb[ch].store (vuMs[ch] > 1.0e-12 ? (float) (10.0 * std::log10 (vuMs[ch])) : silence,
+                                std::memory_order_relaxed);
         }
 
         const float maxPeak = std::max (blockPeak[0], blockPeak[1]);
@@ -138,6 +149,7 @@ public:
     std::atomic<float> truePeakMax { silence };   // held until reset
     std::atomic<float> peakShort   { silence };   // true-peak max of the last 3 s
     std::atomic<float> peakDb[2]   { { silence }, { silence } };
+    std::atomic<float> vuDb[2]     { { silence }, { silence } };   // RMS level in dBFS, VU ballistics
     std::atomic<float> correlation { 1.0f };
     std::atomic<float> balance     { 0.0f };
     std::atomic<float> width       { 0.0f };
@@ -458,6 +470,7 @@ private:
     float tpMaxLin = 0.0f;
     float peakLin[2] = { 0.0f, 0.0f };
     double smLL = 0.0, smRR = 0.0, smLR = 0.0;
+    double vuMs[2] = { 0.0, 0.0 };
 
     std::atomic<bool> resetFlag { false };
 };
