@@ -34,15 +34,34 @@ will cancel in mono?". Drag to orbit, double-click to reset.
 
 Plus L / R true-peak bars and two minutes of loudness history against the target line.
 
+**Waveform** – the last 17 seconds, coloured by frequency content the way DJ software does
+it: red where the lows dominate, green for mids, blue for highs, and blends in between (a
+kick with a hat on top reads magenta). Switch it to theme colours in Settings.
+
+## Arranging the window
+
+- **Resize a panel:** drag the gap between two panels, sideways or up and down.
+- **Move a panel:** drag it by its top edge (a small grip appears) and drop it on the left,
+  right, top or bottom half of another panel, or on the very top or bottom of the window to
+  give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
+- **Hide a panel:** Settings → Panels. **Reset layout** puts everything back.
+
+The arrangement is saved with the project, like every other setting.
+
+![Two custom arrangements](docs/layouts.png)
+
 ## Customising
 
 **Settings** (top right):
 
 - six themes: Midnight, Aurora, Ember, Neon, Mono, Paper
-- six spectrum styles: Filled, Line, Bars, Segments, Mirror (level grows out from a centre
-  line; with two channels one takes each half) and Stems
-- four stereo-field styles: Ridges, Mesh (see-through wireframe), Pins (a dot per band on a
-  bar as wide as the band) and Arcs (listener at the front, bass close, air far away)
+- eight spectrum styles: Filled, Line, Bars, Segments (LED matrix), Mirror (level grows out
+  from a centre line; with two channels one takes each half), Stems, Steps and Spectrogram
+  (a scrolling heat map of the last 13 seconds)
+- six stereo-field styles: Ridges, Mesh (see-through wireframe), Pins (a dot per band on a
+  bar as wide as the band), Arcs (listener at the front, bass close, air far away), Glass
+  (translucent ridges, so nothing hides behind the bass) and Blocks
+- waveform colour: spectral or theme
 - glow, frame rate, every analyser option above, field drift, loudness target
   (-9, -14, -16, -23 LUFS) and reset-on-play
 

@@ -25,6 +25,15 @@ const std::array<SettingInfo, sCount>& settingInfos()
 
         { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Streaming", "-16 LUFS  Podcast", "-23 LUFS  Broadcast" }, 1 },
         { "resetonplay", "Reset on play", "Loudness",   { "Off", "On" }, 0 },
+
+        { "wavecolour",  "Colour",        "Waveform",   { "Spectral", "Theme" }, 0 },
+
+        { "showspectrum", "Spectrum",        "Panels", { "Off", "On" }, 1 },
+        { "showfield",    "Stereo field",    "Panels", { "Off", "On" }, 1 },
+        { "showwaveform", "Waveform",        "Panels", { "Off", "On" }, 1 },
+        { "showhistory",  "Loudness history", "Panels", { "Off", "On" }, 1 },
+        { "showlevels",   "Level meters",    "Panels", { "Off", "On" }, 1 },
+        { "showstats",    "Readouts",        "Panels", { "Off", "On" }, 1 },
     }};
     return infos;
 }
@@ -42,6 +51,7 @@ FrequenSeeProcessor::FrequenSeeProcessor()
         settings[i].store (infos[i].defaultIndex);
 
     meter.prepare (48000.0, 2);
+    waveform.prepare (48000.0);
 }
 
 void FrequenSeeProcessor::setSetting (af::Setting s, int index) noexcept
@@ -61,6 +71,7 @@ void FrequenSeeProcessor::prepareToPlay (double sampleRate, int)
 {
     analysisRate.store (sampleRate);
     meter.prepare (sampleRate, juce::jmax (1, getTotalNumInputChannels()));
+    waveform.prepare (sampleRate);
     wasPlaying = false;
 }
 
@@ -85,6 +96,7 @@ void FrequenSeeProcessor::analyse (const juce::AudioBuffer<float>& buffer) noexc
 
     const float* in[2] = { buffer.getReadPointer (0), buffer.getReadPointer (channels > 1 ? 1 : 0) };
     meter.process (in, channels, n);
+    waveform.process (in[0], in[1], n);
 
     // The spectrum / field analysis runs on the UI thread, and only while an editor is showing.
     if (editorOpen.load (std::memory_order_relaxed))
@@ -113,6 +125,7 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
 
     xml.setAttribute ("width", editorWidth);
     xml.setAttribute ("height", editorHeight);
+    xml.addChildElement (layout.toXml().release());
     copyXmlToBinary (xml, dest);
 }
 
@@ -129,6 +142,8 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
 
         editorWidth  = xml->getIntAttribute ("width", editorWidth);
         editorHeight = xml->getIntAttribute ("height", editorHeight);
+        if (auto* saved = xml->getChildByName ("Layout"))
+            layout = af::PanelLayout::fromXml (*saved);
         stateVersion.fetch_add (1);
     }
 }

@@ -171,6 +171,37 @@ bool renderSnapshot (const juce::StringArray& args)
     std::printf ("audio thread: %.1f us per 10 ms block (%.3f%% of one core)\n", audioUs, audioUs / 100.0);
     std::printf ("ui analysis:  %.1f us per frame (FFT + ballistics, excluding painting)\n", frameUs);
 
+    if (args.size() > 8)
+    {
+        // Rearrange through the same code path as a real drag: ask the overlay
+        // where a panel would land at a given point, then apply it.
+        auto& overlay = view->getLayoutOverlay();
+        auto move = [&] (int panel, int x, int y)
+        {
+            const auto drop = overlay.dropAt ({ x, y }, panel);
+            std::printf ("drop panel %d at (%d, %d): %s\n", panel, x, y, drop.valid ? "ok" : "no target");
+            overlay.apply (drop, panel);
+            view->resized();
+        };
+
+        const int scenario = args[8].getIntValue();
+        const int w = view->getWidth(), h = view->getHeight();
+        if (scenario == 1)
+        {
+            move (af::pField, 30, h / 3);            // field to the far left
+            move (af::pStats, w / 2, 46);            // readouts along the top
+            processor.setSetting (af::sShowLevels, 0);
+        }
+        else if (scenario == 2)
+        {
+            move (af::pStats, w - 60, h / 2);        // readouts as a sidebar right of the field
+            move (af::pWaveform, w / 4, h - 12);     // waveform full width along the bottom
+            processor.setSetting (af::sShowHistory, 0);
+        }
+        view->resized();
+        view->advanceFrame (0.01f);
+    }
+
     const auto paintStart = juce::Time::getMillisecondCounterHiRes();
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     std::printf ("full software repaint at 2x: %.1f ms\n", juce::Time::getMillisecondCounterHiRes() - paintStart);

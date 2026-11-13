@@ -49,12 +49,12 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
 
-    std::function<void()> onChange;
+    std::function<void()> onChange, onResetLayout;
 
 private:
     struct Row
     {
-        int setting = -1;           // -1: section heading
+        int setting = -1;           // -1: section heading, -2: "reset layout" action
         juce::String heading;
         juce::Rectangle<int> bounds;
     };
@@ -65,6 +65,59 @@ private:
     FrequenSeeProcessor& processor;
     std::vector<Row> rows;
     int hovered = -1;
+};
+
+//==============================================================================
+/** Sits invisibly over the panels and only catches the mouse where the layout
+    can be edited: on the dividers between panels (drag to resize) and along
+    the top edge of each panel (drag to move it somewhere else). */
+class LayoutOverlay final : public juce::Component
+{
+public:
+    LayoutOverlay (Ui& u, PanelLayout& l) : ui (u), layout (l)     {}
+
+    void update (Arrangement a, const std::array<bool, numPanels>& v, juce::Rectangle<int> layoutArea);
+
+    bool hitTest (int x, int y) override;
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    /** Where a dragged panel would land. */
+    struct Drop
+    {
+        bool valid = false, edge = false, top = false;
+        int target = -1;
+        PanelLayout::Side side = PanelLayout::left;
+        juce::Rectangle<int> zone;
+    };
+
+    Drop dropAt (juce::Point<int> position, int source) const;
+    void apply (const Drop&, int source);
+
+    std::function<void()> onLayoutChanged;
+
+private:
+    enum class Mode { idle, resizing, pressed, moving };
+
+    int splitterAt (juce::Point<int>) const;
+    int handleAt (juce::Point<int>) const;
+    void setHover (int splitter, int handle);
+
+    Ui& ui;
+    PanelLayout& layout;
+    Arrangement arrangement;
+    std::array<bool, numPanels> visible {};
+    juce::Rectangle<int> area;
+
+    Mode mode = Mode::idle;
+    int hoverSplitter = -1, hoverHandle = -1, source = -1;
+    Splitter active;
+    float startA = 0.0f, startB = 0.0f;
+    Drop drop;
 };
 
 } // namespace af
@@ -83,6 +136,7 @@ public:
     /** Advances all displays by `dt` seconds. Normally driven by the timer. */
     void advanceFrame (float dt);
     void setSettingsVisible (bool);
+    af::LayoutOverlay& getLayoutOverlay()               { return overlay; }
 
 private:
     void timerCallback() override;
@@ -96,9 +150,11 @@ private:
     af::FieldView field;
     af::LevelView levels;
     af::HistoryView history;
+    af::WaveformView waveform;
     af::StatsView stats;
     af::HeaderButton resetButton { ui, "RESET" }, freezeButton { ui, "FREEZE" }, settingsButton { ui, "SETTINGS" };
     af::SettingsPanel settingsPanel;
+    af::LayoutOverlay overlay;
 
     double lastTime = 0.0;
     int frame = 0, slowDivider = 6, seenStateVersion = -1;

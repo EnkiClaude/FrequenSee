@@ -2,6 +2,7 @@
 
 #include "Common.h"
 #include "../dsp/LoudnessMeter.h"
+#include "../dsp/WaveformHistory.h"
 
 namespace af
 {
@@ -385,16 +386,16 @@ private:
     void drawSegments (juce::Graphics& g, juce::Rectangle<float> plot, bool two, const juce::ColourGradient& sweep)
     {
         const auto& e = ui.engine;
-        const auto grid = segmentGrid (plot);
+        const auto cells = segmentGrid (plot);
         const int columns = segmentColumns();
         float level[maxSegmentColumns], peak[maxSegmentColumns];
 
         juce::Graphics::ScopedSaveState slots (g);
-        g.reduceClipRegion (grid.slots);
+        g.reduceClipRegion (cells.slots);
 
         auto rowsLit = [&] (float db)
         {
-            return juce::roundToInt ((float) grid.rows * juce::jlimit (0.0f, 1.0f, 1.0f + db / ui.rangeDb));
+            return juce::roundToInt ((float) cells.rows * juce::jlimit (0.0f, 1.0f, 1.0f + db / ui.rangeDb));
         };
 
         for (int channel = 0; channel < (two ? 2 : 1); ++channel)
@@ -417,13 +418,13 @@ private:
                 const int lit = rowsLit (level[c]);
                 if (lit > 0)
                 {
-                    body.addRectangle (x, (float) (grid.bottom - lit * grid.cell), w, (float) (lit * grid.cell));
-                    tops.addRectangle (x, (float) (grid.bottom - lit * grid.cell), w, (float) grid.cell);
+                    body.addRectangle (x, (float) (cells.bottom - lit * cells.cell), w, (float) (lit * cells.cell));
+                    tops.addRectangle (x, (float) (cells.bottom - lit * cells.cell), w, (float) cells.cell);
                 }
 
                 const int heldRow = rowsLit (peak[c]);
                 if (showPeaks && channel == 0 && heldRow > lit)
-                    held.addRectangle (x, (float) (grid.bottom - heldRow * grid.cell), two ? w * 2.0f + 1.0f : w, (float) grid.cell);
+                    held.addRectangle (x, (float) (cells.bottom - heldRow * cells.cell), two ? w * 2.0f + 1.0f : w, (float) cells.cell);
             }
 
             fillShaded (g, plot, body, two, channel == 1, sweep, 0.92f);
@@ -614,9 +615,9 @@ private:
             juce::Path cells;
             for (int c = 0; c < segmentColumns(); ++c)
             {
-                float x, w;
-                segmentColumn (plot, c, x, w);
-                cells.addRectangle (x, plot.getY(), w, plot.getHeight());
+                float x, cellWidth;
+                segmentColumn (plot, c, x, cellWidth);
+                cells.addRectangle (x, plot.getY(), cellWidth, plot.getHeight());
             }
             g.setColour (t.line.withAlpha (0.5f));
             g.fillPath (cells);
@@ -1176,7 +1177,7 @@ public:
         g.setFont (capsFont (9.0f));
         g.setColour (t.dim);
         auto labels = area.removeFromBottom (12.0f);
-        const float barW = 5.0f, gap = 5.0f;
+        const float barW = juce::jlimit (5.0f, 18.0f, panel.getWidth() * 0.14f), gap = barW;
         const float x0 = area.getCentreX() - barW - gap * 0.5f;
 
         const juce::ColourGradient fill (t.a, 0.0f, area.getBottom(), t.b, 0.0f, area.getY(), false);
@@ -1324,6 +1325,99 @@ private:
 };
 
 //==============================================================================
+/** Scrolling waveform coloured by frequency content, as DJ software draws it:
+    red where the lows dominate, green for mids, blue for highs, and blends in
+    between (a kick with a hi-hat on top reads magenta). Newest audio on the right. */
+class WaveformView final : public juce::Component
+{
+public:
+    WaveformView (Ui& u, WaveformHistory& w) : ui (u), wave (w)   { setOpaque (true); }
+
+    /** Repaints when new slices arrived, unless everything on screen is silence. */
+    void refresh()
+    {
+        const auto count = wave.count.load (std::memory_order_acquire);
+        if (count == shownCount)
+            return;
+
+        for (uint32_t i = juce::jmax (shownCount, count - juce::jmin (count, (uint32_t) WaveformHistory::size)); i != count; ++i)
+            silentRun = wave.read (i).peak > 0.0f ? 0 : silentRun + 1;
+
+        shownCount = count;
+        if (silentRun <= WaveformHistory::size + 2)
+            repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "WAVEFORM");
+
+        g.setColour (t.dim);
+        g.setFont (capsFont());
+        g.drawText ("17 S", panel.reduced (12.0f, 9.0f).removeFromTop (12.0f), juce::Justification::centredRight, false);
+
+        const auto plot = panel.withTrimmedLeft (12.0f).withTrimmedRight (12.0f).withTrimmedTop (26.0f).withTrimmedBottom (8.0f);
+        if (plot.getWidth() < 4.0f || plot.getHeight() < 4.0f)
+            return;
+
+        const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f;
+        g.setColour (t.line.withAlpha (0.75f));
+        g.fillRect (plot.getX(), cy - 0.5f, plot.getWidth(), 1.0f);
+
+        constexpr int n = WaveformHistory::size;
+        const int columns = (int) plot.getWidth();
+        const auto count = shownCount;
+
+        for (int x = 0; x < columns; ++x)
+        {
+            // slices covered by this pixel column; the loudest one sets height and colour
+            const int first = x * n / columns, last = juce::jmax (first + 1, (x + 1) * n / columns);
+            WaveformHistory::Slice loudest { 0.0f, 0.0f, 0.0f, 0.0f };
+
+            for (int k = first; k < last; ++k)
+            {
+                const int64_t index = (int64_t) count - n + k;
+                if (index < 0)
+                    continue;
+                const auto s = wave.read ((uint32_t) index);
+                if (s.peak > loudest.peak)
+                    loudest = s;
+            }
+
+            if (loudest.peak <= 0.0f)
+                continue;
+
+            const float h = juce::jmax (0.5f, half * std::pow (loudest.peak, 0.8f));
+            g.setColour (colourFor (loudest));
+            g.fillRect (plot.getX() + (float) x, cy - h, 1.0f, h * 2.0f);
+        }
+    }
+
+private:
+    juce::Colour colourFor (const WaveformHistory::Slice& s) const
+    {
+        const auto& t = ui.theme;
+        if (ui.waveTheme)
+        {
+            const float sum = s.low + s.mid + s.high;
+            return t.a.interpolatedWith (t.b, sum > 0.0f ? juce::jlimit (0.0f, 1.0f, (0.5f * s.mid + s.high) / sum * 1.4f) : 0.0f);
+        }
+
+        // Squaring pulls the dominant band forward so mixed material does not
+        // wash out to white; the small floor stops pure tones looking harsh.
+        auto channel = [] (float v) { return (juce::uint8) juce::roundToInt (38.0f + 217.0f * v * v * v); };
+        return juce::Colour (channel (s.low), channel (s.mid), channel (s.high));
+    }
+
+    Ui& ui;
+    WaveformHistory& wave;
+    uint32_t shownCount = 0;
+    int silentRun = 0;
+};
+
+//==============================================================================
 /** The row of mastering numbers along the bottom. */
 class StatsView final : public juce::Component
 {
@@ -1376,31 +1470,58 @@ public:
     {
         const auto& t = ui.theme;
         const auto panel = drawPanel (g, getLocalBounds(), t);
-        const float w = panel.getWidth() / (float) numTiles;
+
+        // Pick the grid whose tiles come closest to a comfortable 2:1, so the
+        // readouts work as a strip, a sidebar or a block.
+        int columns = numTiles;
+        float best = 1.0e9f;
+        for (int c : { 1, 2, 3, 5, 9 })   // counts that leave no ragged last row
+        {
+            const int r = (numTiles + c - 1) / c;
+            const float tw = panel.getWidth() / (float) c, th = panel.getHeight() / (float) r;
+            if (tw < 84.0f || th < 44.0f)
+                continue;
+            const float score = std::abs (std::log (tw / th / 2.0f));
+            if (score < best) { best = score; columns = c; }
+        }
+
+        const int gridRows = (numTiles + columns - 1) / columns;
+        const float w = panel.getWidth() / (float) columns, h = panel.getHeight() / (float) gridRows;
         const bool compact = w < 112.0f;
         const float pad = compact ? 9.0f : 14.0f;
+        const float valueSize = juce::jlimit (17.0f, 40.0f, juce::jmin (h * 0.34f, w * 0.2f));
         static const char* shortLabels[numTiles] = { "MOMENT", "SHORT", "INTEGR", "RANGE", "TRUE PK", "PLR", "PSR", "CORREL", "WIDTH" };
 
         for (int i = 0; i < numTiles; ++i)
         {
-            auto cell = juce::Rectangle<float> (panel.getX() + w * (float) i, panel.getY(), w, panel.getHeight()).reduced (pad, 9.0f);
+            const int column = i % columns, row = i / columns;
+            const auto tile = juce::Rectangle<float> (panel.getX() + w * (float) column, panel.getY() + h * (float) row, w, h);
+            auto cell = tile.reduced (pad, juce::jmin (9.0f, h * 0.13f));
 
-            if (i > 0)
-            {
-                g.setColour (t.line.withAlpha (0.6f));
-                g.fillRect (cell.getX() - pad, panel.getY() + 14.0f, 1.0f, panel.getHeight() - 28.0f);
-            }
+            g.setColour (t.line.withAlpha (0.6f));
+            if (column > 0)
+                g.fillRect (tile.getX(), tile.getY() + 12.0f, 1.0f, tile.getHeight() - 24.0f);
+            if (row > 0 && column == 0)
+                g.fillRect (panel.getX() + 12.0f, tile.getY(), panel.getWidth() - 24.0f, 1.0f);
+
+            // keep label, value and unit together in the middle of tall tiles
+            const float content = 12.0f + valueSize * 1.25f + (h >= 56.0f ? 12.0f : 0.0f);
+            if (cell.getHeight() > content)
+                cell = cell.withSizeKeepingCentre (cell.getWidth(), content);
 
             g.setColour (t.dim);
             g.setFont (capsFont (compact ? 9.0f : 10.0f));
             g.drawText (w < 96.0f ? juce::String (shortLabels[i]) : tiles[(size_t) i].label,
                         cell.removeFromTop (12.0f), juce::Justification::centredLeft, false);
 
-            g.setFont (uiFont (10.0f));
-            g.drawText (tiles[(size_t) i].sub, cell.removeFromBottom (12.0f), juce::Justification::centredLeft, true);
+            if (h >= 56.0f)
+            {
+                g.setFont (uiFont (10.0f));
+                g.drawText (tiles[(size_t) i].sub, cell.removeFromBottom (12.0f), juce::Justification::centredLeft, true);
+            }
 
             g.setColour (tiles[(size_t) i].colour);
-            g.setFont (uiFont (compact ? 19.0f : 23.0f));
+            g.setFont (uiFont (valueSize));
             g.drawText (tiles[(size_t) i].value, cell, juce::Justification::centredLeft, false);
         }
     }

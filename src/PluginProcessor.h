@@ -3,6 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "dsp/LoudnessMeter.h"
 #include "dsp/SpectrumEngine.h"
+#include "dsp/WaveformHistory.h"
+#include "Layout.h"
 
 namespace af
 {
@@ -15,6 +17,8 @@ enum Setting
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
+    sWaveColour,
+    sShowSpectrum, sShowField, sShowWaveform, sShowHistory, sShowLevels, sShowStats,
     sCount
 };
 
@@ -68,11 +72,13 @@ public:
 
     af::LoudnessMeter meter;
     af::AnalysisFifo fifo;
+    af::WaveformHistory waveform;
 
     std::atomic<bool> editorOpen { false };
     std::atomic<double> analysisRate { 48000.0 };
     std::atomic<int> stateVersion { 0 };   // bumped when a host restores state
     int editorWidth = 1040, editorHeight = 640;
+    af::PanelLayout layout = af::PanelLayout::defaults();   // message thread only
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;

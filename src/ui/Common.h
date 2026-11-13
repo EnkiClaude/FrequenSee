@@ -34,6 +34,7 @@ struct Ui
     SpectrumEngine engine;
 
     int   style      = 0;       // spectrum: filled, line, bars, segments, mirror, stems
+    bool  waveTheme  = false;   // waveform coloured by theme instead of low/mid/high
     int   fieldStyle = 0;       // field: ridges, mesh, pins, arcs
     bool  glow       = true;
     bool  drift      = true;
