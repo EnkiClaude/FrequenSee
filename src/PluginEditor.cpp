@@ -264,6 +264,7 @@ void FrequenSeeEditor::advanceFrame (float dt)
     if (! frozen && ui.engine.update (processor.fifo, processor.analysisRate.load(), dt))
     {
         field.advance (dt);
+        spectrum.advance (dt);
         spectrum.repaint();
         field.repaint();
     }
