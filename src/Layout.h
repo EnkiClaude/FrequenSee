@@ -201,7 +201,7 @@ struct Arrangement
 inline Arrangement arrange (const PanelLayout& layout, const std::array<bool, numPanels>& visible,
                             juce::Rectangle<int> area)
 {
-    constexpr int meterWidth = 40, grab = 4;
+    static constexpr int meterWidth = 40, grab = 4;   // static: usable inside the lambdas below without capture
     Arrangement out;
     if (area.isEmpty())
         return out;
