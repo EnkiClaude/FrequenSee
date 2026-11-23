@@ -15,7 +15,7 @@ class SpectrumView final : public juce::Component
 public:
     explicit SpectrumView (Ui& u) : ui (u)      { setOpaque (true); }
 
-    void invalidate()                           { grid = {}; repaint(); }
+    void invalidate()                           { grid = {}; fillImage = {}; repaint(); }
 
     void resized() override                     { grid = {}; }
 
@@ -147,10 +147,14 @@ private:
         float px = plot.getX(), py = yForDb (plot, db[0]);
         p.startNewSubPath (px, py);
 
+        // Corner-cutting through the points: as smooth as a curve at this
+        // density, but a plain polyline is far cheaper to stroke and fill.
+        p.preallocateSpace (SpectrumEngine::numPoints * 6 + 8);
         for (int i = 1; i < SpectrumEngine::numPoints; ++i)
         {
             const float x = plot.getX() + dx * (float) i, y = yForDb (plot, db[i]);
-            p.quadraticTo (px, py, (px + x) * 0.5f, (py + y) * 0.5f);
+            p.lineTo (px + (x - px) * 0.25f, py + (y - py) * 0.25f);
+            p.lineTo (px + (x - px) * 0.75f, py + (y - py) * 0.75f);
             px = x; py = y;
         }
         p.lineTo (px, py);
@@ -169,33 +173,47 @@ private:
             fill.lineTo (plot.getX(), plot.getBottom() + 4.0f);
             fill.closeSubPath();
 
-            if (two) g.setColour (t.a.withAlpha (0.20f));
-            else     g.setGradientFill (faded (sweep, 0.30f));
-            g.fillPath (fill);
+            // The colour sweep and the fade towards the floor are baked into one
+            // cached image, so each frame costs a single clipped image draw
+            // instead of two gradient fills.
+            const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+            const auto size = (plot.withHeight (plot.getHeight() + 4.0f).getSmallestIntegerContainer().toFloat() * scale).getSmallestIntegerContainer();
+            if (fillImage.isNull() || fillImage.getWidth() != size.getWidth() || fillImage.getHeight() != size.getHeight() || fillTwo != two)
+            {
+                fillTwo = two;
+                fillImage = juce::Image (juce::Image::ARGB, juce::jmax (1, size.getWidth()), juce::jmax (1, size.getHeight()), true);
+                juce::Graphics f (fillImage);
+                const float w = (float) fillImage.getWidth(), h = (float) fillImage.getHeight(), plotH = plot.getHeight() * scale;
+                if (two) f.setColour (t.a.withAlpha (0.20f));
+                else     f.setGradientFill (faded (juce::ColourGradient (t.a, 0.0f, 0.0f, t.b, w, 0.0f, false), 0.30f));
+                f.fillAll();
+                f.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plotH * 0.25f,
+                                                         t.panel.withAlpha (0.9f), 0.0f, plotH, false));
+                f.fillRect (0.0f, 0.0f, w, h);
+            }
 
-            // fade the fill out towards the floor
-            g.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plot.getY() + plot.getHeight() * 0.25f,
-                                                     t.panel.withAlpha (0.9f), 0.0f, plot.getBottom(), false));
-            g.fillPath (fill);
+            juce::Graphics::ScopedSaveState clipToFill (g);
+            g.reduceClipRegion (fill);
+            g.drawImage (fillImage, plot.withHeight (plot.getHeight() + 4.0f).getSmallestIntegerContainer().toFloat());
         }
 
         if (two)
         {
             buildCurve (curveB, plot, e.curveB);
             g.setColour (t.b.withAlpha (0.9f));
-            g.strokePath (curveB, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+            g.strokePath (curveB, juce::PathStrokeType (1.3f, juce::PathStrokeType::beveled));
         }
 
         if (ui.glow)
         {
             if (two) g.setColour (t.a.withAlpha (0.13f));
             else     g.setGradientFill (faded (sweep, 0.13f));
-            g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
+            g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::beveled));
         }
 
         if (two) g.setColour (t.a);
         else     g.setGradientFill (sweep);
-        g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved));
+        g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::beveled));
     }
 
     /** Level grows outwards from a centre line. With two channels the first
@@ -233,10 +251,10 @@ private:
             if (ui.glow)
             {
                 if (useSolid) g.setColour (solid.withAlpha (0.13f)); else g.setGradientFill (faded (sweep, 0.13f));
-                g.strokePath (p, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
+                g.strokePath (p, juce::PathStrokeType (5.0f, juce::PathStrokeType::beveled));
             }
             if (useSolid) g.setColour (solid); else g.setGradientFill (sweep);
-            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::beveled));
         };
 
         draw (curve, t.a, two);
@@ -641,6 +659,8 @@ private:
     float gridScale = 0.0f;
     juce::Path curve, curveB;
     juce::Point<float> hover { -1.0f, -1.0f };
+    juce::Image fillImage;
+    bool fillTwo = false;
 
 };
 
@@ -771,6 +791,30 @@ private:
         return d.height * std::exp (-(x - d.mid) * (x - d.mid) * d.inv);
     }
 
+    /** One band's ridge as a polyline. Stretches lying flat on the floor are
+        straight lines in any view, so their inner points are left out. */
+    void buildRidge (const Band& d, int steps)
+    {
+        const float flat = 0.0015f;
+        bool started = false;
+        path.clear();
+        float previous = 0.0f, current = profile (d, -1.0f);
+        for (int j = 0; j <= steps; ++j)
+        {
+            const float x = -1.0f + 2.0f * (float) j / (float) steps;
+            const float next = j < steps ? profile (d, -1.0f + 2.0f * (float) (j + 1) / (float) steps) : 0.0f;
+            const bool keep = j == 0 || j == steps || current > flat || previous > flat || next > flat;
+            if (keep)
+            {
+                const auto p = project (x, current, d.z);
+                if (started) path.lineTo (p); else path.startNewSubPath (p);
+                started = true;
+            }
+            previous = current;
+            current = next;
+        }
+    }
+
     void drawFloor (juce::Graphics& g) const
     {
         juce::Path floor;
@@ -801,15 +845,10 @@ private:
                 continue;
             }
 
-            path.clear();
-            for (int j = 0; j <= steps; ++j)
-            {
-                const float x = -1.0f + 2.0f * (float) j / (float) steps;
-                const auto p = project (x, profile (d, x), d.z);
-                if (j == 0) path.startNewSubPath (p); else path.lineTo (p);
-            }
+            buildRidge (d, steps);
 
-            g.setColour (ui.theme.panel.interpolatedWith (d.colour, 0.07f + 0.10f * d.level).withAlpha (0.93f));
+            // opaque: hides what is behind and is the cheapest fill to draw
+            g.setColour (ui.theme.panel.interpolatedWith (d.colour, 0.07f + 0.10f * d.level));
             g.fillPath (path);
             strokeBand (g, d);
         }
@@ -950,18 +989,12 @@ private:
                 continue;
             }
 
-            path.clear();
-            for (int j = 0; j <= steps; ++j)
-            {
-                const float x = -1.0f + 2.0f * (float) j / (float) steps;
-                const auto p = project (x, profile (d, x), d.z);
-                if (j == 0) path.startNewSubPath (p); else path.lineTo (p);
-            }
+            buildRidge (d, steps);
 
             g.setColour (d.colour.withAlpha (0.05f + 0.20f * d.level));
             g.fillPath (path);
             g.setColour (d.colour.withAlpha (0.25f + 0.6f * d.level));
-            g.strokePath (path, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved));
+            g.strokePath (path, juce::PathStrokeType (1.0f, juce::PathStrokeType::beveled));
         }
     }
 
@@ -1018,10 +1051,10 @@ private:
         if (ui.glow && d.level > 0.25f)
         {
             g.setColour (d.colour.withAlpha (0.14f * alpha));
-            g.strokePath (path, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
+            g.strokePath (path, juce::PathStrokeType (4.5f, juce::PathStrokeType::beveled));
         }
         g.setColour (d.colour.withAlpha (alpha));
-        g.strokePath (path, juce::PathStrokeType (1.0f + 0.7f * d.level, juce::PathStrokeType::curved));
+        g.strokePath (path, juce::PathStrokeType (1.0f + 0.7f * d.level, juce::PathStrokeType::beveled));
     }
 
     void drawLabels (juce::Graphics& g, bool arcs) const
@@ -1248,7 +1281,7 @@ public:
         if (! line.isEmpty())
         {
             g.setGradientFill (juce::ColourGradient (t.a, plot.getX(), 0.0f, t.b, plot.getRight(), 0.0f, false));
-            g.strokePath (line, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved));
+            g.strokePath (line, juce::PathStrokeType (1.6f, juce::PathStrokeType::beveled));
         }
     }
 
@@ -1449,10 +1482,10 @@ public:
         if (ui.glow)
         {
             if (two) g.setColour (t.a.withAlpha (0.13f)); else g.setGradientFill (faded (sweep, 0.13f));
-            g.strokePath (trace, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
+            g.strokePath (trace, juce::PathStrokeType (4.5f, juce::PathStrokeType::beveled));
         }
         if (two) g.setColour (t.a); else g.setGradientFill (sweep);
-        g.strokePath (trace, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+        g.strokePath (trace, juce::PathStrokeType (1.4f, juce::PathStrokeType::beveled));
     }
 
 private:
@@ -1546,16 +1579,18 @@ public:
         const auto area = plot.toNearestInt();
         const int firstRows = rows - top;
         const int split = area.getHeight() * firstRows / rows;
-        constexpr int n = SpectrumEngine::numPoints;
 
-        g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
-        g.drawImage (image, area.getX(), area.getY(), area.getWidth(), split, 0, top, n, firstRows);
+        // The history is already stored at display resolution, so a plain
+        // nearest-pixel draw looks the same as smooth resampling and costs far less.
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        g.drawImage (image, area.getX(), area.getY(), area.getWidth(), split, 0, top, width, firstRows);
         if (top > 0)
-            g.drawImage (image, area.getX(), area.getY() + split, area.getWidth(), area.getHeight() - split, 0, 0, n, top);
+            g.drawImage (image, area.getX(), area.getY() + split, area.getWidth(), area.getHeight() - split, 0, 0, width, top);
     }
 
 private:
     static constexpr int   rows = 256;
+    static constexpr int   width = 1024;   // columns per row, interpolated from the display points
     static constexpr float rowSeconds = 0.05f;
 
     void writeRow()
@@ -1564,7 +1599,7 @@ private:
 
         if (image.isNull())
         {
-            image = juce::Image (juce::Image::RGB, n, rows, false);
+            image = juce::Image (juce::Image::RGB, width, rows, false);
             image.clear (image.getBounds(), ui.theme.panel);
             top = 0;
 
@@ -1580,16 +1615,20 @@ private:
 
         // The newest row is always `top`; older rows follow, wrapping round.
         top = (top + rows - 1) % rows;
-        juce::Image::BitmapData row (image, 0, top, n, 1, juce::Image::BitmapData::writeOnly);
+        juce::Image::BitmapData row (image, 0, top, width, 1, juce::Image::BitmapData::writeOnly);
 
-        for (int i = 0; i < n; ++i)
+        for (int x = 0; x < width; ++x)
         {
+            const float pos = (float) x * (float) (n - 1) / (float) (width - 1);
+            const int i = juce::jmin (n - 2, (int) pos);
+            const float db = rowMax[i] + (rowMax[i + 1] - rowMax[i]) * (pos - (float) i);
+
             // stretch the useful part of the range so quiet and loud separate clearly
-            float v = juce::jlimit (0.0f, 1.0f, (1.0f + rowMax[i] / ui.rangeDb - 0.28f) / 0.52f);
+            float v = juce::jlimit (0.0f, 1.0f, (1.0f + db / ui.rangeDb - 0.28f) / 0.52f);
             v = v * v * (3.0f - 2.0f * v);
-            row.setPixelColour (i, 0, colourMap[(size_t) juce::roundToInt (v * 255.0f)]);
-            rowMax[i] = SpectrumEngine::floorDb;
+            row.setPixelColour (x, 0, colourMap[(size_t) juce::roundToInt (v * 255.0f)]);
         }
+        std::fill (std::begin (rowMax), std::end (rowMax), SpectrumEngine::floorDb);
     }
 
     Ui& ui;

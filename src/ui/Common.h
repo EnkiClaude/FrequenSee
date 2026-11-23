@@ -85,11 +85,36 @@ inline juce::ColourGradient faded (juce::ColourGradient gradient, float alpha)
 /** Fills the component with the background and draws its rounded panel. */
 inline juce::Rectangle<float> drawPanel (juce::Graphics& g, juce::Rectangle<int> bounds, const Theme& t)
 {
-    g.fillAll (t.bg);
-    const auto panel = bounds.toFloat().reduced (4.0f);
+    // Panels repaint every frame, so each pixel is written once: the panel body
+    // as plain rectangles, and only the margin and the four corners need the
+    // background colour and the rounded shape.
+    constexpr int radius = 8;
+    const auto p = bounds.reduced (4);
+    if (p.getWidth() <= radius * 2 || p.getHeight() <= radius * 2)
+    {
+        g.fillAll (t.bg);
+        g.setColour (t.panel);
+        g.fillRoundedRectangle (p.toFloat(), (float) radius);
+        return p.toFloat();
+    }
+
+    juce::RectangleList<int> body;
+    body.addWithoutMerging (p.reduced (radius, 0));
+    body.addWithoutMerging ({ p.getX(), p.getY() + radius, radius, p.getHeight() - radius * 2 });
+    body.addWithoutMerging ({ p.getRight() - radius, p.getY() + radius, radius, p.getHeight() - radius * 2 });
+
+    {
+        juce::Graphics::ScopedSaveState outside (g);
+        for (const auto& r : body)
+            g.excludeClipRegion (r);
+        g.fillAll (t.bg);
+        g.setColour (t.panel);
+        g.fillRoundedRectangle (p.toFloat(), (float) radius);
+    }
+
     g.setColour (t.panel);
-    g.fillRoundedRectangle (panel, 8.0f);
-    return panel;
+    g.fillRectList (body);
+    return p.toFloat();
 }
 
 /** Small right-hand caption in a panel's title row. It stops short of the

@@ -70,6 +70,8 @@ peak, overs, PLR and maxima as text, ready to paste into notes or an email to a 
 The reference is saved with the project. **RESET** restarts the loudness measurement and the
 average together.
 
+![Reference overlay](docs/reference.png)
+
 ## Arranging the window
 
 - **Resize a panel:** drag the gap between two panels, sideways or up and down.
@@ -115,12 +117,19 @@ Everything is saved with the project.
 
 ## Performance
 
-- The audio thread only runs the loudness filters, the true-peak interpolator and a lock-free
-  copy: about 0.2 % of one core at 48 kHz stereo, no allocation, no locks. Gating uses
-  histograms, so memory is fixed however long the session runs.
-- FFTs run on the UI thread, and only while the window is open.
-- Drawing is plain vector graphics with no OpenGL context. Static grids are cached, numbers
-  repaint only when their text changes, and nothing repaints at all while the input is silent.
+- The audio thread only runs the loudness filters, the true-peak interpolator, the waveform
+  bands and a lock-free copy: about 0.2-0.3 % of one core at 48 kHz stereo, with no allocation
+  and no locks. Gating uses histograms, so memory is fixed however long the session runs.
+- FFTs run on the UI thread, and only while a FrequenSee window is open.
+- Drawing is plain vector graphics with no OpenGL context. Static parts (grids, the VU dials,
+  the shading under the spectrum) are cached as images, numbers repaint only when their text
+  changes, and nothing repaints while the input is silent.
+- The oscilloscope, spectrogram and 3D field are the most expensive panels to draw. With
+  everything on, **Frame rate → 30 fps** halves the drawing work and **Glow → Off** trims it
+  further; hiding panels you are not using helps most.
+
+`FrequenSeeTests` prints the cost of one repaint of every panel when run with
+`AF_PAINT_TIMES=1`.
 
 ## Installing
 

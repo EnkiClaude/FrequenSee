@@ -250,6 +250,36 @@ bool renderSnapshot (const juce::StringArray& args)
         }
     }
 
+    if (juce::SystemStats::getEnvironmentVariable ("AF_PAINT_TIMES", {}).isNotEmpty())
+    {
+        // Average cost of one repaint of each visible panel at its current size,
+        // with the signal still moving between frames as it would live.
+        auto& ws = view->getWorkspace();
+        for (int i = 0; i < af::numPanels; ++i)
+        {
+            auto& panel = ws.panel (i);
+            if (! panel.isVisible() || panel.getWidth() <= 0)
+                continue;
+            for (float scale : { 1.0f, 2.0f })
+            {
+                constexpr int frames = 40;
+                double total = 0.0;
+                for (int f = 0; f < frames; ++f)
+                {
+                    for (int k = 0; k < 480; ++k)
+                        mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                    processor.processBlock (buffer, midi);
+                    view->advanceFrame (0.016f);
+                    const auto t0 = juce::Time::getHighResolutionTicks();
+                    auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, scale);
+                    total += juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+                }
+                std::printf ("paint %-18s %4d x %-4d @%.0fx  %6.2f ms\n", af::Workspace::panelName (i),
+                             panel.getWidth(), panel.getHeight(), scale, total * 1000.0 / frames);
+            }
+        }
+    }
+
     const auto paintStart = juce::Time::getMillisecondCounterHiRes();
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     std::printf ("full software repaint at 2x: %.1f ms\n", juce::Time::getMillisecondCounterHiRes() - paintStart);
