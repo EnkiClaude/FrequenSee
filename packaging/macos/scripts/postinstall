@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs as root after the plugins are copied into /Library/Audio/Plug-Ins.
+
+# Copies installed by hand into the user's own plug-in folders would show up
+# as duplicates next to these, so remove those two bundles (and only those).
+user=$(stat -f %Su /dev/console 2>/dev/null)
+if [ -n "$user" ] && [ "$user" != "root" ]; then
+    home=$(dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+    if [ -n "$home" ]; then
+        rm -rf "$home/Library/Audio/Plug-Ins/VST3/FrequenSee.vst3" \
+               "$home/Library/Audio/Plug-Ins/Components/FrequenSee.component"
+    fi
+fi
+
+# Make macOS notice the new Audio Unit straight away.
+killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+exit 0

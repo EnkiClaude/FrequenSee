@@ -103,6 +103,22 @@ Everything is saved with the project.
 - Drawing is plain vector graphics with no OpenGL context. Static grids are cached, numbers
   repaint only when their text changes, and nothing repaints at all while the input is silent.
 
+## Installing
+
+Download the build for your system from the **Artifacts** at the bottom of a successful run
+on the repository's **Actions** page.
+
+**macOS:** open `FrequenSee-macOS` and double-click **FrequenSee.pkg**. It installs the VST3 and
+the AU into `/Library/Audio/Plug-Ins` and removes any copies you installed by hand into your
+own plug-in folders, so there are no duplicates. The package is not notarised, so the first
+time macOS refuses to open it: go to **System Settings → Privacy & Security**, click
+**Open Anyway** next to the FrequenSee message, and open it again. Then restart your DAW and
+rescan plug-ins.
+
+**Windows:** copy `FrequenSee.vst3` into `C:\Program Files\Common Files\VST3`.
+
+**Linux:** copy `FrequenSee.vst3` into `~/.vst3`.
+
 ## Building
 
 Requires CMake 3.22+ and a C++17 compiler (Xcode, Visual Studio 2022, or GCC / Clang).
@@ -125,8 +141,17 @@ sudo apt install libasound2-dev libx11-dev libxext-dev libxrandr-dev libxinerama
                  libxcursor-dev libfreetype6-dev libfontconfig1-dev
 ```
 
-Every pull request and every push to `main` is also built for macOS, Windows and Linux by GitHub Actions; the plugins can be
-downloaded from the run's artifacts.
+Every pull request and every push to `main` is also built for macOS, Windows and Linux by
+GitHub Actions. Each build then checks the plugins the way a host would before publishing them:
+
+- the meter self-test below;
+- [pluginval](https://github.com/Tracktion/pluginval) at its strictest level (10) on every
+  plugin format: loading, processing at different sample rates and block sizes, saving and
+  restoring state, opening and closing the editor, and threading;
+- on macOS, the installer package is built, installed on the build machine and the AU is checked
+  with Apple's `auval`, so the package itself is tested.
+
+pluginval's logs are kept as a separate artifact for each platform.
 
 ### Tests
 

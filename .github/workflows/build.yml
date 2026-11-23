@@ -33,13 +33,13 @@ jobs:
             cmake_args: -G Ninja
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build xvfb libasound2-dev libx11-dev libxext-dev libxrandr-dev \
+          sudo apt-get install -y ninja-build xvfb openbox libasound2-dev libx11-dev libxext-dev libxrandr-dev \
             libxinerama-dev libxcursor-dev libfreetype6-dev libfontconfig1-dev
 
       - name: Install Ninja (macOS)
@@ -65,7 +65,70 @@ jobs:
           cp -R build/FrequenSee_artefacts/Release/VST3/FrequenSee.vst3 dist/
           if [ -d build/FrequenSee_artefacts/Release/AU ]; then cp -R build/FrequenSee_artefacts/Release/AU/FrequenSee.component dist/; fi
 
-      - uses: actions/upload-artifact@v4
+      # macOS: sign ad hoc, wrap in an installer package, then install it on
+      # the runner so the tests below check exactly what a user would get.
+      - name: Build and install the macOS package
+        if: runner.os == 'macOS'
+        run: |
+          for b in dist/FrequenSee.vst3 dist/FrequenSee.component; do codesign --force --deep --sign - "$b"; done
+          packaging/macos/build-pkg.sh dist dist/FrequenSee.pkg
+          sudo installer -pkg dist/FrequenSee.pkg -target /
+          ls /Library/Audio/Plug-Ins/VST3 /Library/Audio/Plug-Ins/Components
+
+      - name: Validate the Audio Unit (auval)
+        if: runner.os == 'macOS'
+        run: |
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Frsy Enki
+
+      # pluginval loads the plugin the way a host does and checks it across
+      # sample rates, block sizes, state save / restore, editor open / close
+      # and threading. Strictness 10 is the most thorough level.
+      - name: Download pluginval
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS)   asset=pluginval_macOS.zip ;;
+            Windows) asset=pluginval_Windows.zip ;;
+            *)       asset=pluginval_Linux.zip ;;
+          esac
+          curl -sSfL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/latest/download/$asset"
+          mkdir pluginval && cd pluginval
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z x -y ../pluginval.zip > /dev/null; else unzip -q ../pluginval.zip; fi
+
+      - name: Validate the plugins (pluginval)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS)
+              pv=pluginval/pluginval.app/Contents/MacOS/pluginval
+              targets="/Library/Audio/Plug-Ins/VST3/FrequenSee.vst3 /Library/Audio/Plug-Ins/Components/FrequenSee.component" ;;
+            Windows)
+              pv=pluginval/pluginval.exe
+              targets="dist/FrequenSee.vst3" ;;
+            *)
+              pv=pluginval/pluginval
+              targets="dist/FrequenSee.vst3" ;;
+          esac
+          for t in $targets; do
+            echo "::group::pluginval $t"
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              xvfb-run -a sh -c "openbox >/dev/null 2>&1 & sleep 1; \"$pv\" --strictness-level 10 --validate-in-process --output-dir pluginval-logs --validate \"$t\""
+            else
+              "$pv" --strictness-level 10 --validate-in-process --output-dir pluginval-logs --validate "$t"
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Keep pluginval logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.artifact }}-pluginval-logs
+          path: pluginval-logs
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.artifact }}
           path: dist
