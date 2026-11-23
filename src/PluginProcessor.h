@@ -13,7 +13,7 @@ namespace af
     nothing to automate, so they are simply saved with the plugin state. */
 enum Setting
 {
-    sTheme = 0, sStyle, sGlow, sFps,
+    sTheme = 0, sStyle, sGlow, sFps, sTooltips,
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold, sRefMatch,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,

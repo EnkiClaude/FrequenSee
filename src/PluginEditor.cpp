@@ -139,6 +139,19 @@ void SettingsPanel::paint (juce::Graphics& g)
     }
 }
 
+juce::String SettingsPanel::getTooltip()
+{
+    if (! ui.tooltips)
+        return {};
+    const int row = rowAt (getMouseXYRelative());
+    if (row < 0)
+        return {};
+    const int setting = rows[(size_t) row].setting;
+    if (setting == -2)
+        return help::resetLayout;
+    return help::setting (settingInfos()[(size_t) setting].id);
+}
+
 int SettingsPanel::rowAt (juce::Point<int> p) const
 {
     for (int i = 0; i < (int) rows.size(); ++i)
@@ -244,6 +257,24 @@ int LayoutOverlay::handleAt (juce::Point<int> p) const
 juce::Rectangle<int> LayoutOverlay::popButton (int panel) const
 {
     return arrangement.bounds[(size_t) panel].reduced (4).removeFromTop (handleHeight).removeFromRight (26);
+}
+
+juce::String LayoutOverlay::getTooltip()
+{
+    return ui.tooltips && mode == Mode::idle ? tooltipAt (getMouseXYRelative()) : juce::String();
+}
+
+juce::String LayoutOverlay::tooltipAt (juce::Point<int> p) const
+{
+    if (splitterAt (p) >= 0)
+        return help::resizeHint;
+
+    const int handle = handleAt (p);
+    if (handle < 0)
+        return {};
+    if (popButton (handle).contains (p))
+        return help::popOutHint;
+    return juce::String (help::panel (handle)) + "\n\n" + help::moveHint;
 }
 
 bool LayoutOverlay::hitTest (int x, int y)
@@ -672,6 +703,8 @@ void Workspace::showReferenceMenu (juce::Component& target)
 Workspace::~Workspace()
 {
     stopTimer();
+    if (&tooltipWindow->getLookAndFeel() == &lookAndFeel)
+        tooltipWindow->setLookAndFeel (nullptr);   // it may outlive this workspace
     processor.editorOpen.store (false);
 
     for (int i = 0; i < numPanels; ++i)
@@ -778,6 +811,7 @@ void Workspace::applySettings()
     ui.fieldStyle = get (sFieldStyle);
     ui.waveTheme = get (sWaveColour) != 0;
     ui.glow    = get (sGlow) != 0;
+    ui.tooltips = get (sTooltips) != 0;
     ui.drift   = get (sAutoRotate) != 0;
     ui.rangeDb = std::array<float, 3> { 60.0f, 90.0f, 120.0f }[(size_t) get (sRange)];
     ui.targetLufs = std::array<float, 6> { -9.0f, -14.0f, -16.0f, -23.0f, -24.0f, -11.0f }[(size_t) get (sTarget)];
@@ -803,6 +837,12 @@ void Workspace::applySettings()
     lookAndFeel.setColour (juce::PopupMenu::highlightedBackgroundColourId, t.a.withAlpha (0.18f));
     lookAndFeel.setColour (juce::PopupMenu::highlightedTextColourId, t.text);
     lookAndFeel.setColour (juce::ResizableWindow::backgroundColourId, t.bg);
+    lookAndFeel.setColour (juce::TooltipWindow::backgroundColourId, t.panel.brighter (0.06f));
+    lookAndFeel.setColour (juce::TooltipWindow::textColourId, t.text);
+    lookAndFeel.setColour (juce::TooltipWindow::outlineColourId, t.line);
+    lookAndFeel.accent = t.a;
+    tooltipWindow->setLookAndFeel (&lookAndFeel);   // the most recently styled instance wins
+    tooltipWindow->setMillisecondsBeforeTipAppears (650);
 
     const int fps = get (sFps) == 0 ? 30 : 60;
     slowDivider = fps / 10;
@@ -943,6 +983,18 @@ void PanelToggles::mouseExit (const juce::MouseEvent&)
 {
     hovered = -1;
     repaint();
+}
+
+juce::String PanelToggles::getTooltip()
+{
+    if (! ui.tooltips)
+        return {};
+    const int position = positionAt (getMouseXYRelative());
+    if (position < 0)
+        return {};
+    const int panel = toggleOrder[position];
+    const bool on = processor.getSetting (Workspace::panelSetting (panel)) != 0;
+    return juce::String (on ? "Click to hide: " : "Click to show: ") + help::panel (panel);
 }
 
 void PanelToggles::mouseUp (const juce::MouseEvent& e)

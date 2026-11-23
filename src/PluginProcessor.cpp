@@ -11,6 +11,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars", "Segments", "Mirror", "Stems", "Steps" }, 0 },
         { "glow",        "Glow",          "Appearance", { "Off", "On" }, 1 },
         { "fps",         "Frame rate",    "Appearance", { "30 fps", "60 fps" }, 1 },
+        { "tooltips",    "Tooltips",      "Appearance", { "Off", "On" }, 1 },
 
         { "fft",         "Resolution",    "Spectrum",   { "2048", "4096", "8192" }, 1 },
         { "channels",    "Channels",      "Spectrum",   { "Stereo", "Left / Right", "Mid / Side" }, 0 },

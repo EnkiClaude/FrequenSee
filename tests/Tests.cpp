@@ -233,6 +233,42 @@ bool renderSnapshot (const juce::StringArray& args)
             }
             std::printf ("reference captured: %s\n", view->getWorkspace().hasReference() ? "yes" : "no");
         }
+        else if (scenario == 6)
+        {
+            // Tooltips: the readouts and the layout handles return the right text.
+            view->advanceFrame (0.01f);
+            auto& ws = view->getWorkspace();
+            auto* stats = dynamic_cast<af::StatsView*> (&ws.panel (af::pStats));
+            const auto area = stats->getLocalBounds();
+            juce::String readoutTip;
+            for (int i = 0; i < 9; ++i)
+            {
+                const juce::Point<int> p (area.getX() + area.getWidth() * (2 * i + 1) / 18, area.getCentreY());
+                const auto tip = stats->tooltipAt (p);
+                std::printf ("tooltip readout %d: %s\n", i, tip.upToFirstOccurrenceOf (":", false, false).toRawUTF8());
+                if (i == 5)
+                    readoutTip = tip;
+            }
+
+            auto& overlay = view->getLayoutOverlay();
+            const auto spectrumBounds = ws.panel (af::pSpectrum).getBounds();
+            std::printf ("tooltip spectrum handle: %s\n",
+                         overlay.tooltipAt ({ spectrumBounds.getX() + 60, spectrumBounds.getY() + 14 }).upToFirstOccurrenceOf (":", false, false).toRawUTF8());
+            std::printf ("tooltip pop-out button: %s\n",
+                         overlay.tooltipAt ({ spectrumBounds.getRight() - 18, spectrumBounds.getY() + 14 }).upToFirstOccurrenceOf (" ", false, false).toRawUTF8());
+
+            // render one tooltip with the plugin's styling
+            juce::TooltipWindow tip (nullptr, 0);
+            tip.setLookAndFeel (&ws.lookAndFeel);
+            tip.displayTip ({ 300, 300 }, readoutTip);
+            const auto image = tip.createComponentSnapshot (tip.getLocalBounds(), true, 2.0f);
+            juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile ("tooltip.png");
+            out.deleteFile();
+            juce::FileOutputStream stream (out);
+            juce::PNGImageFormat().writeImageToStream (image, stream);
+            std::printf ("tooltip size: %d x %d\n", tip.getWidth(), tip.getHeight());
+            tip.setLookAndFeel (nullptr);
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);

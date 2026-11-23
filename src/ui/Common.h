@@ -27,6 +27,63 @@ inline Theme themeFor (int index)
     }
 }
 
+/** Look and feel for menus and tooltips. Tooltips get a small title (the
+    text before the first colon) and wrap to a readable width. */
+class LookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    static constexpr float padding = 10.0f, maxWidth = 330.0f;
+
+    static juce::TextLayout layoutTooltip (const juce::String& text, juce::Colour title, juce::Colour body)
+    {
+        juce::AttributedString s;
+        s.setJustification (juce::Justification::topLeft);
+        s.setWordWrap (juce::AttributedString::byWord);
+        s.setLineSpacing (2.0f);
+
+        const int colon = text.indexOfChar (':');
+        const int newline = text.indexOfChar ('\n');
+        if (colon > 0 && colon < 48 && (newline < 0 || colon < newline))
+        {
+            s.append (text.substring (0, colon + 1), juce::FontOptions (12.5f).withStyle ("Bold"), title);
+            s.append (text.substring (colon + 1), juce::FontOptions (12.5f), body);
+        }
+        else
+        {
+            s.append (text, juce::FontOptions (12.5f), body);
+        }
+
+        juce::TextLayout layout;
+        layout.createLayout (s, maxWidth);
+        return layout;
+    }
+
+    juce::Rectangle<int> getTooltipBounds (const juce::String& text, juce::Point<int> pos, juce::Rectangle<int> area) override
+    {
+        const auto layout = layoutTooltip (text, juce::Colours::white, juce::Colours::white);
+        const int w = (int) std::ceil (layout.getWidth() + padding * 2.0f);
+        const int h = (int) std::ceil (layout.getHeight() + padding * 2.0f);
+        return juce::Rectangle<int> (pos.x > area.getCentreX() ? pos.x - (w + 12) : pos.x + 18,
+                                     pos.y > area.getCentreY() ? pos.y - (h + 8)  : pos.y + 18, w, h)
+                   .constrainedWithin (area);
+    }
+
+    void drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height) override
+    {
+        const auto bounds = juce::Rectangle<float> ((float) width, (float) height);
+        g.setColour (findColour (juce::TooltipWindow::backgroundColourId));
+        g.fillRoundedRectangle (bounds, 6.0f);
+        g.setColour (findColour (juce::TooltipWindow::outlineColourId));
+        g.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
+
+        const auto body = findColour (juce::TooltipWindow::textColourId);
+        layoutTooltip (text, findColour (juce::PopupMenu::highlightedTextColourId).interpolatedWith (accent, 0.85f), body.withAlpha (0.85f))
+            .draw (g, bounds.reduced (padding));
+    }
+
+    juce::Colour accent { juce::Colours::white };
+};
+
 /** Everything the views share. Owned by the editor. */
 struct Ui
 {
@@ -37,6 +94,7 @@ struct Ui
     bool  waveTheme  = false;   // waveform coloured by theme instead of low/mid/high
     int   fieldStyle = 0;       // field: ridges, mesh, pins, arcs
     bool  glow       = true;
+    bool  tooltips   = true;
     bool  drift      = true;
     float rangeDb    = 90.0f;
     float targetLufs = -14.0f;

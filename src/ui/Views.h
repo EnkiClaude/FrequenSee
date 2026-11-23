@@ -3,6 +3,8 @@
 #include "Common.h"
 #include "../dsp/LoudnessMeter.h"
 #include "../dsp/WaveformHistory.h"
+#include "Help.h"
+#include "../Layout.h"
 
 namespace af
 {
@@ -1145,10 +1147,13 @@ private:
 
 //==============================================================================
 /** Slim true-peak meters for left and right, with the held maximum. */
-class LevelView final : public juce::Component
+class LevelView final : public juce::Component,
+                        public juce::TooltipClient
 {
 public:
     LevelView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)    { setOpaque (true); }
+
+    juce::String getTooltip() override         { return ui.tooltips ? help::panel (pLevels) : ""; }
 
     /** Repaints only when a bar moved by a visible amount. */
     void refresh()
@@ -1643,10 +1648,13 @@ private:
 /** A pair of classic needle VU meters. 0 VU is a sine at the reference level
     (-18 dBFS by default); the scale and the ~300 ms needle follow the analogue
     standard, so it reads perceived level, not peaks. */
-class VuView final : public juce::Component
+class VuView final : public juce::Component,
+                     public juce::TooltipClient
 {
 public:
     VuView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)   { setOpaque (true); }
+
+    juce::String getTooltip() override         { return ui.tooltips ? help::panel (pVu) : ""; }
 
     float referenceDb = -18.0f;
 
@@ -1807,7 +1815,8 @@ private:
 
 //==============================================================================
 /** The row of mastering numbers along the bottom. */
-class StatsView final : public juce::Component
+class StatsView final : public juce::Component,
+                        public juce::TooltipClient
 {
 public:
     StatsView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)
@@ -1867,6 +1876,53 @@ public:
 
     std::function<void()> onReset;
 
+    juce::String getTooltip() override
+    {
+        return ui.tooltips ? tooltipAt (getMouseXYRelative()) : juce::String();
+    }
+
+    /** The explanation of the readout at a point, plus how to get the report. */
+    juce::String tooltipAt (juce::Point<int> p) const
+    {
+        const int index = tileAt (p);
+        if (index < 0)
+            return {};
+        return juce::String (help::readout (index)) + "\n\nClick for the loudness report.";
+    }
+
+    void resized() override
+    {
+        // Pick the grid whose tiles come closest to a comfortable 2:1, so the
+        // readouts work as a strip, a sidebar or a block.
+        const auto panel = getLocalBounds().toFloat().reduced (4.0f);   // as drawPanel
+        int columns = numTiles;
+        float best = 1.0e9f;
+        for (int c : { 1, 2, 3, 5, 9 })   // counts that leave no ragged last row
+        {
+            const int r = (numTiles + c - 1) / c;
+            const float tw = panel.getWidth() / (float) c, th = panel.getHeight() / (float) r;
+            if (tw < 84.0f || th < 44.0f)
+                continue;
+            const float score = std::abs (std::log (tw / th / 2.0f));
+            if (score < best) { best = score; columns = c; }
+        }
+
+        gridArea = panel;
+        gridColumns = columns;
+        tileWidth = panel.getWidth() / (float) columns;
+        tileHeight = panel.getHeight() / (float) ((numTiles + columns - 1) / columns);
+    }
+
+    int tileAt (juce::Point<int> p) const
+    {
+        if (tileWidth <= 0.0f || tileHeight <= 0.0f || ! gridArea.contains (p.toFloat()))
+            return -1;
+        const int column = (int) ((p.x - gridArea.getX()) / tileWidth);
+        const int row = (int) ((p.y - gridArea.getY()) / tileHeight);
+        const int index = row * gridColumns + column;
+        return index < numTiles ? index : -1;
+    }
+
     /** Rebuilds the readouts and repaints only if any text or colour changed. */
     void refresh (bool force = false)
     {
@@ -1919,22 +1975,9 @@ public:
         const auto& t = ui.theme;
         const auto panel = drawPanel (g, getLocalBounds(), t);
 
-        // Pick the grid whose tiles come closest to a comfortable 2:1, so the
-        // readouts work as a strip, a sidebar or a block.
-        int columns = numTiles;
-        float best = 1.0e9f;
-        for (int c : { 1, 2, 3, 5, 9 })   // counts that leave no ragged last row
-        {
-            const int r = (numTiles + c - 1) / c;
-            const float tw = panel.getWidth() / (float) c, th = panel.getHeight() / (float) r;
-            if (tw < 84.0f || th < 44.0f)
-                continue;
-            const float score = std::abs (std::log (tw / th / 2.0f));
-            if (score < best) { best = score; columns = c; }
-        }
-
-        const int gridRows = (numTiles + columns - 1) / columns;
-        const float w = panel.getWidth() / (float) columns, h = panel.getHeight() / (float) gridRows;
+        juce::ignoreUnused (panel);
+        const int columns = gridColumns;
+        const float w = tileWidth, h = tileHeight;
         const bool compact = w < 112.0f;
         const float pad = compact ? 9.0f : 14.0f;
         const float valueSize = juce::jlimit (17.0f, 40.0f, juce::jmin (h * 0.34f, w * 0.2f));
@@ -1988,6 +2031,11 @@ private:
     Ui& ui;
     LoudnessMeter& meter;
     std::array<Tile, numTiles> tiles;
+
+    // where the tiles were last drawn, for tooltips
+    juce::Rectangle<float> gridArea;
+    float tileWidth = 0.0f, tileHeight = 0.0f;
+    int gridColumns = numTiles;
 };
 
 } // namespace af

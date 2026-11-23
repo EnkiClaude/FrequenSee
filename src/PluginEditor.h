@@ -9,13 +9,17 @@ namespace af
 {
 
 /** Minimal text button for the header. */
-class HeaderButton final : public juce::Component
+class HeaderButton final : public juce::Component,
+                           public juce::TooltipClient
 {
 public:
-    HeaderButton (Ui& u, juce::String text) : ui (u), label (std::move (text))
+    HeaderButton (Ui& u, juce::String text, const char* tooltip = "")
+        : ui (u), label (std::move (text)), tip (tooltip)
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
+
+    juce::String getTooltip() override                  { return ui.tooltips ? tip : juce::String(); }
 
     void paint (juce::Graphics& g) override
     {
@@ -35,12 +39,13 @@ public:
 
 private:
     Ui& ui;
-    juce::String label;
+    juce::String label, tip;
     bool active = false;
 };
 
 /** Slide-over list of every view setting. One component, no child widgets. */
-class SettingsPanel final : public juce::Component
+class SettingsPanel final : public juce::Component,
+                            public juce::TooltipClient
 {
 public:
     SettingsPanel (Ui& u, FrequenSeeProcessor& p);
@@ -50,6 +55,7 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    juce::String getTooltip() override;
 
     std::function<void()> onChange, onResetLayout;
 
@@ -78,7 +84,8 @@ private:
 /** Sits invisibly over the panels and only catches the mouse where the layout
     can be edited: on the dividers between panels (drag to resize) and along
     the top edge of each panel (drag to move it somewhere else). */
-class LayoutOverlay final : public juce::Component
+class LayoutOverlay final : public juce::Component,
+                            public juce::TooltipClient
 {
 public:
     LayoutOverlay (Ui& u, PanelLayout& l) : ui (u), layout (l)     {}
@@ -86,6 +93,8 @@ public:
     void update (Arrangement a, const std::array<bool, numPanels>& v, juce::Rectangle<int> layoutArea);
 
     bool hitTest (int x, int y) override;
+    juce::String getTooltip() override;
+    juce::String tooltipAt (juce::Point<int>) const;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -175,8 +184,12 @@ public:
     void advanceFrame (float dt);
 
     Ui ui;
-    juce::LookAndFeel_V4 lookAndFeel;
+    LookAndFeel lookAndFeel;
     bool frozen = false;
+
+    /** One tooltip window for every FrequenSee in the process, so two
+        instances never show the same tip twice. */
+    juce::SharedResourcePointer<juce::TooltipWindow> tooltipWindow;
 
 private:
     class Window;
@@ -211,7 +224,8 @@ private:
 
 //==============================================================================
 /** A row of on / off switches in the header, one per panel. */
-class PanelToggles final : public juce::Component
+class PanelToggles final : public juce::Component,
+                           public juce::TooltipClient
 {
 public:
     PanelToggles (Ui& u, FrequenSeeProcessor& p) : ui (u), processor (p)   {}
@@ -220,6 +234,7 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    juce::String getTooltip() override;
 
     std::function<void (int)> onToggle;
 
@@ -261,7 +276,8 @@ private:
     af::Workspace& workspace;
     af::Ui& ui;
 
-    af::HeaderButton refButton { ui, "REF" }, resetButton { ui, "RESET" }, freezeButton { ui, "FREEZE" }, settingsButton { ui, "SETTINGS" };
+    af::HeaderButton refButton { ui, "REF", af::help::refButton }, resetButton { ui, "RESET", af::help::resetButton },
+                     freezeButton { ui, "FREEZE", af::help::freezeButton }, settingsButton { ui, "SETTINGS", af::help::settingsBtn };
     af::PanelToggles toggles;
     af::SettingsPanel settingsPanel;
     af::LayoutOverlay overlay;

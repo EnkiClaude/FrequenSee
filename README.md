@@ -72,6 +72,10 @@ average together.
 
 ![Reference overlay](docs/reference.png)
 
+**Tooltips** – hover any readout, panel title, top-bar button or setting for a short
+explanation of what it shows and what a good value looks like. Turn them off in
+Settings → Appearance once you know your way around.
+
 ## Arranging the window
 
 - **Resize a panel:** drag the gap between two panels, sideways or up and down.
