@@ -19,11 +19,12 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "tilt",        "Tilt",          "Spectrum",   { "Flat", "3 dB/oct", "4.5 dB/oct" }, 2 },
         { "range",       "Range",         "Spectrum",   { "60 dB", "90 dB", "120 dB" }, 1 },
         { "peakhold",    "Peak hold",     "Spectrum",   { "Off", "On" }, 1 },
+        { "refmatch",    "Reference level", "Spectrum", { "As captured", "Matched" }, 1 },
 
         { "fieldstyle",  "Style",         "Stereo field", { "Ridges", "Mesh", "Pins", "Arcs", "Glass", "Blocks" }, 0 },
         { "autorotate",  "Drift",         "Stereo field", { "Off", "On" }, 1 },
 
-        { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Streaming", "-16 LUFS  Podcast", "-23 LUFS  Broadcast" }, 1 },
+        { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Spotify / YouTube", "-16 LUFS  Apple Music", "-23 LUFS  EBU R128", "-24 LUFS  ATSC A/85", "-11 LUFS  Loud master" }, 1 },
         { "resetonplay", "Reset on play", "Loudness",   { "Off", "On" }, 0 },
 
         { "wavecolour",  "Waveform colour", "Meters",   { "Spectral", "Theme" }, 0 },
@@ -133,6 +134,14 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
     xml.setAttribute ("width", editorWidth);
     xml.setAttribute ("height", editorHeight);
     xml.addChildElement (layout.toXml().release());
+
+    if (! reference.empty())
+    {
+        juce::StringArray values;
+        for (float v : reference)
+            values.add (juce::String (v, 2));
+        xml.createNewChildElement ("Reference")->addTextElement (values.joinIntoString (" "));
+    }
     copyXmlToBinary (xml, dest);
 }
 
@@ -151,6 +160,16 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
         editorHeight = xml->getIntAttribute ("height", editorHeight);
         if (auto* saved = xml->getChildByName ("Layout"))
             layout = af::PanelLayout::fromXml (*saved);
+
+        reference.clear();
+        if (auto* saved = xml->getChildByName ("Reference"))
+        {
+            auto values = juce::StringArray::fromTokens (saved->getAllSubText(), " ", {});
+            values.removeEmptyStrings();
+            if (values.size() == af::SpectrumEngine::numPoints)
+                for (const auto& v : values)
+                    reference.push_back (v.getFloatValue());
+        }
         stateVersion.fetch_add (1);
     }
 }

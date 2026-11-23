@@ -14,7 +14,7 @@ namespace af
 enum Setting
 {
     sTheme = 0, sStyle, sGlow, sFps,
-    sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold,
+    sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold, sRefMatch,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
     sWaveColour, sScopeTime, sVuRef,
@@ -90,6 +90,9 @@ public:
     std::unique_ptr<af::Workspace> workspace;
     void releaseWorkspaceIfUnused();
     std::array<juce::Rectangle<int>, af::numPanels> popoutBounds;   // last position of each pop-out
+
+    /** Captured reference spectrum, saved with the project (message thread only). */
+    std::vector<float> reference;
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;

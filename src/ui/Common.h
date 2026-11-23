@@ -40,6 +40,11 @@ struct Ui
     bool  drift      = true;
     float rangeDb    = 90.0f;
     float targetLufs = -14.0f;
+
+    // Reference spectrum (stereo sum, untilted dBFS per display point; empty = none)
+    std::vector<float> reference;
+    float referenceOffset = 0.0f;   // dB added when drawing it (level matching)
+    bool  referenceMatched = false;
 };
 
 inline juce::Font uiFont (float height, bool bold = false)

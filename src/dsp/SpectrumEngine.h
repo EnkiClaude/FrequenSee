@@ -152,6 +152,40 @@ public:
         return true;
     }
 
+    /** Long-term average spectrum (stereo sum, no tilt) since the last
+        resetAverage(), in dBFS per display point. False until a few seconds
+        of signal have gone through. */
+    bool averageSpectrum (float* outDb) const noexcept
+    {
+        if (avgFrames < 60)
+            return false;
+
+        float smooth[numPoints];
+        for (int i = 0; i < numPoints; ++i)
+        {
+            const int lo = juce::jmax (0, i - 3), hi = juce::jmin (numPoints - 1, i + 3);
+            double s = 0.0;
+            for (int j = lo; j <= hi; ++j)
+                s += avgSum[j];
+            smooth[i] = (float) (s / (double) (hi - lo + 1) / (double) avgFrames);
+        }
+        for (int i = 0; i < numPoints; ++i)
+            outDb[i] = juce::jmax (floorDb, 10.0f * std::log10 (smooth[i] + 1.0e-20f));
+        return true;
+    }
+
+    void resetAverage() noexcept
+    {
+        std::fill (std::begin (avgSum), std::end (avgSum), 0.0);
+        avgFrames = 0;
+    }
+
+    float getTilt() const noexcept                 { return tilt; }
+    static float tiltFactor (int point) noexcept
+    {
+        return std::log2 (pointFrequency (point) / 1000.0f);
+    }
+
     void clear()
     {
         std::fill (std::begin (curveA), std::end (curveA), floorDb);
@@ -266,6 +300,26 @@ private:
             }
             powA[i] = a;
             powB[i] = b;
+
+            // the long-term average always uses the stereo sum, whatever the display mode shows
+            const int k = juce::jlimit (1, bins - 1, (int) pointBin[i]);
+            float sum = 0.0f;
+            if (pointHi[i] - pointLo[i] < 1)
+                sum = 0.5f * (dataL[(size_t) k] + dataR[(size_t) k]);
+            else
+                for (int j = pointLo[i]; j <= pointHi[i]; ++j)
+                    sum = juce::jmax (sum, 0.5f * (dataL[(size_t) j] + dataR[(size_t) j]));
+            sumPow[i] = sum;
+        }
+
+        float total = 0.0f;
+        for (int i = 0; i < numPoints; ++i)
+            total += sumPow[i];
+        if (total > 1.0e-9f)   // skip silence, so pauses do not drag the average down
+        {
+            for (int i = 0; i < numPoints; ++i)
+                avgSum[i] += sumPow[i];
+            ++avgFrames;
         }
 
         if (smoothHalf > 0)
@@ -396,6 +450,9 @@ private:
     int bandBinLo[numBands], bandBinHi[numBands];
 
     float powA[numPoints], powB[numPoints], targetA[numPoints], targetB[numPoints];
+    float sumPow[numPoints] = {};
+    double avgSum[numPoints] = {};
+    int64_t avgFrames = 0;
     float peakTimer[numPoints];
     float bandInL[numBands] = {}, bandInR[numBands] = {}, bandInC[numBands] = {};
     float bandL[numBands], bandR[numBands], bandC[numBands];

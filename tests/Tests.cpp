@@ -52,6 +52,16 @@ void runMeterChecks()
         check ("997 Hz -23 dBFS: short-term", m.shortTerm.load(), -23.0, 0.1);
         check ("997 Hz -23 dBFS: true peak", m.truePeakMax.load(), -23.0, 0.1);
         check ("997 Hz mono-compatible: correlation", m.correlation.load(), 1.0, 0.01);
+        check ("997 Hz -23 dBFS: momentary max", m.momentaryMax.load(), -23.0, 0.1);
+        check ("997 Hz -23 dBFS: no overs", (double) m.overs.load(), 0.0, 0.0);
+    }
+    {   // two separate passages above -1 dBTP count as two overs
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 1.0, n, sine (997.0, -0.5));
+        feed (m, 1.0, n, sine (997.0, -20.0));
+        feed (m, 1.0, n, sine (997.0, -0.5));
+        feed (m, 1.0, n, sine (997.0, -20.0));
+        check ("two loud passages: overs", (double) m.overs.load(), 2.0, 0.0);
     }
     {
         af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
@@ -87,6 +97,7 @@ void runMeterChecks()
 /** A busy, deliberately "mix-like" test signal for the snapshot. */
 struct TestMix
 {
+    double bright = 1.0;   // scales hats and air
     juce::Random rng { 42 };
     double pinkL[3] = {}, pinkR[3] = {};
     int64_t n = 0;
@@ -121,7 +132,7 @@ struct TestMix
         const double lead = std::sin (twoPi * 1320.0 * t + 3.0 * std::sin (twoPi * 5.0 * t));   // panned right
         const double wide = std::sin (twoPi * 3100.0 * t) + 0.7 * std::sin (twoPi * 3600.0 * t); // out of phase
         const double airL = pink (rng, pinkL), airR = pink (rng, pinkR);
-        const double hat = (std::fmod (t * 4.0, 1.0) < 0.06 ? 1.0 : 0.15);
+        const double hat = (std::fmod (t * 4.0, 1.0) < 0.06 ? 1.0 : 0.15) * bright;
 
         const double a = 0.42 * kick + 0.30 * bass + 0.10 * chordL + 0.03 * lead + 0.05 * wide + 0.22 * hat * airL + 0.05 * (airL + airR);
         const double b = 0.42 * kick + 0.30 * bass + 0.10 * chordR + 0.12 * lead - 0.05 * wide + 0.22 * hat * airR + 0.05 * (airL + airR);
@@ -207,6 +218,20 @@ bool renderSnapshot (const juce::StringArray& args)
             view->getWorkspace().applySettings();
             view->getWorkspace().popOut (af::pVu);
             view->getWorkspace().popOut (af::pScope);
+        }
+        else if (scenario == 5)
+        {
+            // capture a reference, then make the mix darker so the two differ
+            view->getWorkspace().captureReference();
+            mix.bright = 0.35;
+            for (int i = 0; i < 300; ++i)
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+            std::printf ("reference captured: %s\n", view->getWorkspace().hasReference() ? "yes" : "no");
         }
         else if (scenario == 4)
         {

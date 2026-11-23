@@ -160,6 +160,17 @@ public:
 
     void applySettings();
 
+    /** Restarts the loudness measurement and the long-term average spectrum. */
+    void resetMeasurement();
+
+    /** The reference spectrum is shared by every FrequenSee in the session:
+        capture it on the reference track, compare against it on the master. */
+    bool canCaptureReference() const;
+    void captureReference();
+    void clearReference();
+    bool hasReference() const                           { return ! ui.reference.empty(); }
+    void showReferenceMenu (juce::Component& target);
+
     /** Advances all displays by `dt` seconds. Normally driven by the timer. */
     void advanceFrame (float dt);
 
@@ -172,6 +183,8 @@ private:
 
     void timerCallback() override;
     void closePopout (int index);
+    void syncReference();
+    void updateReferenceOffset();
 
     FrequenSeeProcessor& processor;
     FrequenSeeEditor* editor = nullptr;
@@ -190,6 +203,7 @@ private:
 
     double lastTime = 0.0;
     int frame = 0, slowDivider = 6, seenStateVersion = -1, spectrogramLook = -1;
+    uint32_t seenReferenceVersion = 0;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (Workspace)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Workspace)
@@ -247,7 +261,7 @@ private:
     af::Workspace& workspace;
     af::Ui& ui;
 
-    af::HeaderButton resetButton { ui, "RESET" }, freezeButton { ui, "FREEZE" }, settingsButton { ui, "SETTINGS" };
+    af::HeaderButton refButton { ui, "REF" }, resetButton { ui, "RESET" }, freezeButton { ui, "FREEZE" }, settingsButton { ui, "SETTINGS" };
     af::PanelToggles toggles;
     af::SettingsPanel settingsPanel;
     af::LayoutOverlay overlay;

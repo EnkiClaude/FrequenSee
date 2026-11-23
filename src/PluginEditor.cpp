@@ -524,6 +524,23 @@ private:
 };
 
 //==============================================================================
+namespace
+{
+/** One reference for every FrequenSee loaded in this host process. */
+struct SharedReference
+{
+    std::vector<float> db;
+    uint32_t version = 0;   // 0: never set
+};
+
+SharedReference& sharedReference()
+{
+    static SharedReference shared;   // only ever touched on the message thread
+    return shared;
+}
+}
+
+//==============================================================================
 Workspace::Workspace (FrequenSeeProcessor& p)
     : processor (p),
       field (ui, p.meter),
@@ -536,9 +553,120 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     for (int i = 0; i < numPanels; ++i)
         panel (i).setLookAndFeel (&lookAndFeel);
 
+    // A project saved with a reference brings it back for the whole session,
+    // unless another instance already holds a newer one.
+    auto& shared = sharedReference();
+    if (! processor.reference.empty() && shared.db.empty())
+    {
+        shared.db = processor.reference;
+        ++shared.version;
+    }
+    syncReference();
+
+    stats.onReset = [this] { resetMeasurement(); };
+
     applySettings();
     processor.editorOpen.store (true);
     lastTime = juce::Time::getMillisecondCounterHiRes();
+}
+
+void Workspace::resetMeasurement()
+{
+    processor.meter.requestReset();
+    ui.engine.resetAverage();
+}
+
+bool Workspace::canCaptureReference() const
+{
+    float db[SpectrumEngine::numPoints];
+    return ui.engine.averageSpectrum (db);
+}
+
+void Workspace::captureReference()
+{
+    std::vector<float> db ((size_t) SpectrumEngine::numPoints);
+    if (! ui.engine.averageSpectrum (db.data()))
+        return;
+
+    auto& shared = sharedReference();
+    shared.db = std::move (db);
+    ++shared.version;
+    syncReference();
+}
+
+void Workspace::clearReference()
+{
+    auto& shared = sharedReference();
+    shared.db.clear();
+    ++shared.version;
+    syncReference();
+}
+
+void Workspace::syncReference()
+{
+    const auto& shared = sharedReference();
+    if (shared.version == seenReferenceVersion)
+        return;
+
+    seenReferenceVersion = shared.version;
+    processor.reference = shared.db;
+    ui.reference = shared.db;
+    updateReferenceOffset();
+    spectrum.repaint();
+    if (editor != nullptr)
+        editor->resized();   // updates the REF button
+}
+
+void Workspace::updateReferenceOffset()
+{
+    ui.referenceOffset = 0.0f;
+    if (! ui.referenceMatched || ui.reference.empty())
+        return;
+
+    // Shift the reference so its level from 100 Hz to 10 kHz equals this
+    // track's: a louder reference then shows tonal differences, not volume.
+    float mine[SpectrumEngine::numPoints];
+    const bool haveAverage = ui.engine.averageSpectrum (mine);
+    double a = 0.0, b = 0.0;
+    for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+    {
+        const float hz = SpectrumEngine::pointFrequency (i);
+        if (hz < 100.0f || hz > 10000.0f)
+            continue;
+        const float own = haveAverage ? mine[i] : ui.engine.curveA[i] - ui.engine.getTilt() * SpectrumEngine::tiltFactor (i);
+        a += std::pow (10.0, own / 10.0);
+        b += std::pow (10.0, ui.reference[(size_t) i] / 10.0);
+    }
+    if (a > 1.0e-12 && b > 1.0e-12)
+        ui.referenceOffset = (float) (10.0 * std::log10 (a / b));
+}
+
+void Workspace::showReferenceMenu (juce::Component& target)
+{
+    const bool ready = canCaptureReference();
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeel);
+    menu.addSectionHeader ("Reference spectrum");
+    menu.addItem (1, ready ? "Capture this track's average" : "Capture (play a few seconds first)", ready);
+    menu.addItem (2, "Clear reference", hasReference());
+    menu.addSeparator();
+    menu.addItem (3, "Match level to this track", true, processor.getSetting (sRefMatch) != 0);
+    menu.addItem (4, "Restart this track's average");
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target).withMinimumWidth (220),
+                        [weak = juce::WeakReference<Workspace> (this)] (int result)
+                        {
+                            if (weak == nullptr)
+                                return;
+                            if (result == 1) weak->captureReference();
+                            if (result == 2) weak->clearReference();
+                            if (result == 4) weak->ui.engine.resetAverage();
+                            if (result == 3)
+                            {
+                                weak->processor.setSetting (sRefMatch, weak->processor.getSetting (sRefMatch) != 0 ? 0 : 1);
+                                weak->applySettings();
+                            }
+                        });
 }
 
 Workspace::~Workspace()
@@ -652,7 +780,9 @@ void Workspace::applySettings()
     ui.glow    = get (sGlow) != 0;
     ui.drift   = get (sAutoRotate) != 0;
     ui.rangeDb = std::array<float, 3> { 60.0f, 90.0f, 120.0f }[(size_t) get (sRange)];
-    ui.targetLufs = std::array<float, 4> { -9.0f, -14.0f, -16.0f, -23.0f }[(size_t) get (sTarget)];
+    ui.targetLufs = std::array<float, 6> { -9.0f, -14.0f, -16.0f, -23.0f, -24.0f, -11.0f }[(size_t) get (sTarget)];
+    ui.referenceMatched = get (sRefMatch) != 0;
+    updateReferenceOffset();
 
     auto& e = ui.engine;
     e.setOrder (11 + get (sFft));
@@ -745,6 +875,12 @@ void Workspace::advanceFrame (float dt)
     {
         stats.refresh();
         history.refresh();
+        syncReference();   // picks up a capture made in another instance
+
+        const float before = ui.referenceOffset;
+        updateReferenceOffset();
+        if (std::abs (before - ui.referenceOffset) > 0.05f)
+            spectrum.repaint();
     }
 }
 
@@ -836,11 +972,12 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
+    for (auto* c : std::initializer_list<juce::Component*> { &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
         addAndMakeVisible (c);
     addChildComponent (settingsPanel);
 
-    resetButton.onClick = [this] { processor.meter.requestReset(); };
+    resetButton.onClick = [this] { workspace.resetMeasurement(); };
+    refButton.onClick = [this] { workspace.showReferenceMenu (refButton); };
     freezeButton.setActive (workspace.frozen);
     freezeButton.onClick = [this]
     {
@@ -950,6 +1087,8 @@ void FrequenSeeEditor::resized()
     settingsButton.setBounds (header.removeFromRight (78));
     freezeButton.setBounds (header.removeFromRight (64));
     resetButton.setBounds (header.removeFromRight (56));
+    refButton.setBounds (header.removeFromRight (40));
+    refButton.setActive (workspace.hasReference());
     toggles.setBounds (header.withTrimmedLeft (150).withTrimmedRight (10));
 
     settingsPanel.setBounds (area.removeFromRight (settingsPanel.preferredWidth (area.getHeight() - 4)).withTrimmedBottom (4));

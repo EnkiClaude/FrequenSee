@@ -25,9 +25,9 @@ will cancel in mono?". Drag to orbit, double-click to reset.
 
 | Readout | Meaning |
 | --- | --- |
-| Momentary / Short term / Integrated | ITU-R BS.1770-4 / EBU R 128 loudness (400 ms, 3 s, gated programme), with the distance to your target |
+| Momentary / Short term / Integrated | ITU-R BS.1770-4 / EBU R 128 loudness (400 ms, 3 s, gated programme), with the highest momentary and short-term values and the distance to your target |
 | Range | EBU Tech 3342 loudness range (LRA) |
-| True peak | Inter-sample peak (4x oversampled), held until reset; amber above -1 dBTP, red at 0 |
+| True peak | Inter-sample peak (4x oversampled), held until reset; amber above -1 dBTP, red at 0. Counts every time the signal goes over -1 dBTP, the ceiling most streaming services ask for |
 | PLR | Peak-to-loudness ratio (true peak minus integrated) |
 | PSR | Peak-to-short-term ratio: how squashed the last three seconds are |
 | Correlation / Width | Phase correlation, side-to-total energy and left / right balance |
@@ -50,6 +50,25 @@ ballistics. 0 VU is a sine at -18 dBFS by default (-14 or -20 in Settings).
 These three are off by default; switch them on from the top bar.
 
 ![All nine panels](docs/panels.png)
+
+**Loudness targets** – Spotify / YouTube (-14 LUFS), Apple Music (-16), EBU R128 (-23),
+ATSC A/85 (-24), club (-9) and loud master (-11), in Settings → Loudness.
+
+**Loudness report** – click the readouts for **Copy loudness report**: integrated, range, true
+peak, overs, PLR and maxima as text, ready to paste into notes or an email to a client.
+
+**Reference spectrum** – compare your track's tonal balance against another one:
+
+1. Put FrequenSee on the reference track, play it for a while, then click **REF** in the top bar
+   and choose **Capture this track's average**. This captures the long-term average spectrum,
+   not a single moment.
+2. Every FrequenSee in the session now shows it as a dashed line, for example the one on your
+   master. Hovering the spectrum shows how many dB you are above or below it at that frequency.
+3. **Match level** (on by default) shifts the reference to your track's level, so a louder
+   reference shows differences in tone, not volume.
+
+The reference is saved with the project. **RESET** restarts the loudness measurement and the
+average together.
 
 ## Arranging the window
 

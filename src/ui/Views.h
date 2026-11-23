@@ -68,6 +68,29 @@ public:
                 g.setColour (t.text.withAlpha (0.28f));
                 g.strokePath (curveB, juce::PathStrokeType (1.0f));
             }
+
+            if (hasReference())
+            {
+                float db[SpectrumEngine::numPoints];
+                referenceCurve (db);
+                buildCurve (curveB, plot, db);
+                juce::Path dashed;
+                const float dashes[] = { 5.0f, 4.0f };
+                juce::PathStrokeType (1.4f).createDashedStroke (dashed, curveB, dashes, 2);
+                g.setColour (t.text.withAlpha (0.75f));
+                g.fillPath (dashed);
+            }
+        }
+
+        if (hasReference())
+        {
+            g.setFont (capsFont());
+            g.setColour (t.dim);
+            const auto label = juce::String ("REF")
+                             + (ui.referenceMatched ? "  MATCHED " + juce::String (ui.referenceOffset >= 0.0f ? "+" : "")
+                                                        + juce::String (ui.referenceOffset, 1) + " DB" : juce::String());
+            g.drawText (label, juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, 220.0f, 12.0f),
+                        juce::Justification::centredLeft, false);
         }
 
         if (two)
@@ -87,6 +110,19 @@ public:
     bool showPeaks = true, midSideLegend = false;
 
 private:
+    bool hasReference() const
+    {
+        return (int) ui.reference.size() == SpectrumEngine::numPoints && ui.style != 4;
+    }
+
+    /** The reference as drawn: with the display tilt and any level matching. */
+    void referenceCurve (float* db) const
+    {
+        const float tilt = ui.engine.getTilt();
+        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+            db[i] = ui.reference[(size_t) i] + tilt * SpectrumEngine::tiltFactor (i) + ui.referenceOffset;
+    }
+
     juce::Rectangle<float> plotArea() const
     {
         return getLocalBounds().toFloat().reduced (4.0f).withTrimmedLeft (38.0f).withTrimmedRight (12.0f)
@@ -498,9 +534,16 @@ private:
             g.fillEllipse (hover.x - 3.0f, yForDb (plot, db) - 3.0f, 6.0f, 6.0f);
         }
 
-        const juce::String text = formatFrequency (hz) + "   " + noteName (hz) + "   "
-                                + (db < -ui.rangeDb - 10.0f ? juce::String ("--") : juce::String (db, 1) + " dB");
-        auto box = juce::Rectangle<float> (170.0f, 22.0f)
+        juce::String text = formatFrequency (hz) + "   " + noteName (hz) + "   "
+                          + (db < -ui.rangeDb - 10.0f ? juce::String ("--") : juce::String (db, 1) + " dB");
+        if (hasReference() && db >= -ui.rangeDb - 10.0f)
+        {
+            float ref[SpectrumEngine::numPoints];
+            referenceCurve (ref);
+            const float d = db - ref[index];
+            text += "   " + juce::String (d >= 0.0f ? "+" : "") + juce::String (d, 1) + " vs ref";
+        }
+        auto box = juce::Rectangle<float> (hasReference() ? 260.0f : 170.0f, 22.0f)
                        .withPosition (hover.x + 10.0f, plot.getY() + 6.0f);
         if (box.getRight() > plot.getRight())
             box.setX (hover.x - 10.0f - box.getWidth());
@@ -1728,7 +1771,62 @@ private:
 class StatsView final : public juce::Component
 {
 public:
-    StatsView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)     { setOpaque (true); }
+    StatsView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)
+    {
+        setOpaque (true);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    /** A plain-text summary of the measurement since the last reset. */
+    juce::String report() const
+    {
+        auto value = [] (float v, float floorValue, const char* unit)
+        {
+            return v <= floorValue ? juce::String ("--") : juce::String (v, 1) + " " + unit;
+        };
+        const float i  = meter.integrated.load(), tp = meter.truePeakMax.load();
+        const float corr = meter.correlation.load();
+
+        juce::String r;
+        r << "FrequenSee loudness report - " << juce::Time::getCurrentTime().toString (true, true, false) << "\n\n"
+          << "Integrated       " << value (i, -70.0f, "LUFS") << "\n"
+          << "Target           " << juce::String (ui.targetLufs, 1) << " LUFS";
+        if (i > -70.0f)
+            r << "  (" << (i - ui.targetLufs >= 0.0f ? "+" : "") << juce::String (i - ui.targetLufs, 1) << " LU)";
+        r << "\n"
+          << "Loudness range   " << (i > -70.0f ? juce::String (meter.range.load(), 1) + " LU" : juce::String ("--")) << "\n"
+          << "True peak max    " << value (tp, -100.0f, "dBTP") << "\n"
+          << "Overs -1 dBTP    " << (int) meter.overs.load() << "\n"
+          << "PLR              " << (i > -70.0f && tp > -100.0f ? juce::String (tp - i, 1) + " dB" : juce::String ("--")) << "\n"
+          << "Momentary max    " << value (meter.momentaryMax.load(), -70.0f, "LUFS") << "\n"
+          << "Short-term max   " << value (meter.shortTermMax.load(), -70.0f, "LUFS") << "\n"
+          << "Correlation      " << (corr >= 0.0f ? "+" : "") << juce::String (corr, 2) << "\n"
+          << "Width            " << juce::roundToInt (meter.width.load() * 100.0f) << "%\n";
+        return r;
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! contains (e.getPosition()))
+            return;
+
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        menu.addItem (1, "Copy loudness report");
+        menu.addItem (2, "Reset measurement");
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                            [safe = juce::Component::SafePointer<StatsView> (this)] (int result)
+                            {
+                                if (safe == nullptr)
+                                    return;
+                                if (result == 1)
+                                    juce::SystemClipboard::copyTextToClipboard (safe->report());
+                                else if (result == 2 && safe->onReset)
+                                    safe->onReset();
+                            });
+    }
+
+    std::function<void()> onReset;
 
     /** Rebuilds the readouts and repaints only if any text or colour changed. */
     void refresh (bool force = false)
@@ -1743,8 +1841,11 @@ public:
         const bool hasI = i > -70.0f, hasTp = tp > -100.0f;
 
         std::array<Tile, numTiles> next;
-        next[0] = { "MOMENTARY",  formatLevel (m, -70.0f), "LUFS", t.text };
-        next[1] = { "SHORT TERM", formatLevel (s, -70.0f), "LUFS", t.text };
+        const float mMax = meter.momentaryMax.load (std::memory_order_relaxed);
+        const float sMax = meter.shortTermMax.load (std::memory_order_relaxed);
+        const auto overs = meter.overs.load (std::memory_order_relaxed);
+        next[0] = { "MOMENTARY",  formatLevel (m, -70.0f), mMax > -70.0f ? "max " + juce::String (mMax, 1) : juce::String ("LUFS"), t.text };
+        next[1] = { "SHORT TERM", formatLevel (s, -70.0f), sMax > -70.0f ? "max " + juce::String (sMax, 1) : juce::String ("LUFS"), t.text };
 
         juce::String delta = "LUFS";
         if (hasI)
@@ -1754,7 +1855,9 @@ public:
         }
         next[2] = { "INTEGRATED", formatLevel (i, -70.0f), delta, t.a };
         next[3] = { "RANGE",      hasI ? juce::String (meter.range.load (std::memory_order_relaxed), 1) : juce::String ("--"), "LU", t.text };
-        next[4] = { "TRUE PEAK",  formatLevel (tp, -100.0f), "dBTP", tp > -0.05f ? t.hot : (tp > -1.0f ? t.warn : t.text) };
+        next[4] = { "TRUE PEAK",  formatLevel (tp, -100.0f),
+                    overs == 0 ? juce::String ("dBTP") : juce::String ((int) overs) + (overs == 1 ? " over -1 dBTP" : " overs -1 dBTP"),
+                    tp > -0.05f ? t.hot : (tp > -1.0f ? t.warn : t.text) };
         next[5] = { "PLR",        hasI && hasTp ? juce::String (tp - i, 1) : juce::String ("--"), "dB", t.text };
         next[6] = { "PSR",        s > -70.0f && ps > -100.0f ? juce::String (ps - s, 1) : juce::String ("--"), "dB", t.text };
         next[7] = { "CORRELATION", (corr >= 0.0f ? "+" : "") + juce::String (corr, 2), corr < 0.0f ? "out of phase" : "mono safe",

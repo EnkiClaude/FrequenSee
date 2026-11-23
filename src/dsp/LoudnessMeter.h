@@ -148,6 +148,9 @@ public:
     std::atomic<float> range       { 0.0f };
     std::atomic<float> truePeakMax { silence };   // held until reset
     std::atomic<float> peakShort   { silence };   // true-peak max of the last 3 s
+    std::atomic<float> momentaryMax { silence };  // highest momentary / short-term since reset
+    std::atomic<float> shortTermMax { silence };
+    std::atomic<uint32_t> overs    { 0 };         // times the true peak went over -1 dBTP
     std::atomic<float> peakDb[2]   { { silence }, { silence } };
     std::atomic<float> vuDb[2]     { { silence }, { silence } };   // RMS level in dBFS, VU ballistics
     std::atomic<float> correlation { 1.0f };
@@ -342,6 +345,18 @@ private:
         shortTerm.store (ls, std::memory_order_relaxed);
         peakShort.store (toDb (pk), std::memory_order_relaxed);
 
+        if (hopsDone >= 4 && lm > momentaryMax.load (std::memory_order_relaxed))
+            momentaryMax.store (lm, std::memory_order_relaxed);
+        if (hopsDone >= numHops && ls > shortTermMax.load (std::memory_order_relaxed))
+            shortTermMax.store (ls, std::memory_order_relaxed);
+
+        // An "over" is each time the true peak rises above the -1 dBTP ceiling
+        // most streaming services ask for; a long passage above it counts once.
+        const bool over = hopPeaks[(size_t) ((hopIndex - 1 + numHops) % numHops)] > overThreshold;
+        if (over && ! wasOver)
+            overs.fetch_add (1, std::memory_order_relaxed);
+        wasOver = over;
+
         const uint32_t count = historyCount.load (std::memory_order_relaxed);
         historyM[count % historySize].store (lm, std::memory_order_relaxed);
         historyS[count % historySize].store (ls, std::memory_order_relaxed);
@@ -443,6 +458,8 @@ private:
         momentary.store (silence);  shortTerm.store (silence);
         integrated.store (silence); range.store (0.0f);
         truePeakMax.store (silence); peakShort.store (silence);
+        momentaryMax.store (silence); shortTermMax.store (silence);
+        overs.store (0); wasOver = false;
     }
 
     //==============================================================================
@@ -463,6 +480,8 @@ private:
     uint64_t hopsDone = 0;
     double hopEnergy = 0.0;
     float hopPeak = 0.0f;
+    bool wasOver = false;
+    static constexpr float overThreshold = 0.89125094f;   // -1 dBTP
 
     std::array<uint32_t, numBins> intCount {}, lraCount {};
     std::array<double, numBins> intEnergy {}, lraEnergy {};
