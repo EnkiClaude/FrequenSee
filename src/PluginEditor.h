@@ -3,17 +3,23 @@
 #include "PluginProcessor.h"
 #include "ui/Views.h"
 
+class FrequenSeeEditor;
+
 namespace af
 {
 
 /** Minimal text button for the header. */
-class HeaderButton final : public juce::Component
+class HeaderButton final : public juce::Component,
+                           public juce::TooltipClient
 {
 public:
-    HeaderButton (Ui& u, juce::String text) : ui (u), label (std::move (text))
+    HeaderButton (Ui& u, juce::String text, const char* tooltip = "")
+        : ui (u), label (std::move (text)), tip (tooltip)
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
+
+    juce::String getTooltip() override                  { return ui.tooltips ? tip : juce::String(); }
 
     void paint (juce::Graphics& g) override
     {
@@ -33,12 +39,13 @@ public:
 
 private:
     Ui& ui;
-    juce::String label;
+    juce::String label, tip;
     bool active = false;
 };
 
 /** Slide-over list of every view setting. One component, no child widgets. */
-class SettingsPanel final : public juce::Component
+class SettingsPanel final : public juce::Component,
+                            public juce::TooltipClient
 {
 public:
     SettingsPanel (Ui& u, FrequenSeeProcessor& p);
@@ -48,61 +55,232 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    juce::String getTooltip() override;
 
-    std::function<void()> onChange;
+    std::function<void()> onChange, onResetLayout;
+
+    /** One column normally; two when the list would not fit the height. */
+    int preferredWidth (int height) const;
 
 private:
     struct Row
     {
-        int setting = -1;           // -1: section heading
+        int setting = -1;           // -1: section heading, -2: "reset layout" action
         juce::String heading;
         juce::Rectangle<int> bounds;
     };
 
     int rowAt (juce::Point<int>) const;
+    float totalUnits() const;
+    int columnsFor (int height) const;
 
     Ui& ui;
     FrequenSeeProcessor& processor;
     std::vector<Row> rows;
+    int hovered = -1, columns = 1;
+};
+
+//==============================================================================
+/** Sits invisibly over the panels and only catches the mouse where the layout
+    can be edited: on the dividers between panels (drag to resize) and along
+    the top edge of each panel (drag to move it somewhere else). */
+class LayoutOverlay final : public juce::Component,
+                            public juce::TooltipClient
+{
+public:
+    LayoutOverlay (Ui& u, PanelLayout& l) : ui (u), layout (l)     {}
+
+    void update (Arrangement a, const std::array<bool, numPanels>& v, juce::Rectangle<int> layoutArea);
+
+    bool hitTest (int x, int y) override;
+    juce::String getTooltip() override;
+    juce::String tooltipAt (juce::Point<int>) const;
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    /** Where a dragged panel would land. */
+    struct Drop
+    {
+        bool valid = false, edge = false, top = false;
+        int target = -1;
+        PanelLayout::Side side = PanelLayout::left;
+        juce::Rectangle<int> zone;
+    };
+
+    Drop dropAt (juce::Point<int> position, int source) const;
+    void apply (const Drop&, int source);
+
+    std::function<void()> onLayoutChanged;
+    std::function<void (int)> onPopOut;   // the pop-out button of a panel was clicked
+
+private:
+    enum class Mode { idle, resizing, pressed, moving };
+
+    int splitterAt (juce::Point<int>) const;
+    int handleAt (juce::Point<int>) const;
+    juce::Rectangle<int> popButton (int panel) const;
+    void setHover (int splitter, int handle, bool onButton);
+
+    Ui& ui;
+    PanelLayout& layout;
+    Arrangement arrangement;
+    std::array<bool, numPanels> visible {};
+    juce::Rectangle<int> area;
+
+    Mode mode = Mode::idle;
+    int hoverSplitter = -1, hoverHandle = -1, source = -1;
+    bool hoverButton = false;
+    Splitter active;
+    float startA = 0.0f, startB = 0.0f;
+    Drop drop;
+};
+
+//==============================================================================
+/** Everything that is drawn: the shared view state, the analysis timer, all
+    the panels and their pop-out windows.
+
+    It belongs to the processor, not the editor, and stays alive while either
+    the plugin window or any pop-out window is open. That is what lets a
+    popped-out meter stay on screen after the host hides the plugin window. */
+class Workspace final : private juce::Timer
+{
+public:
+    explicit Workspace (FrequenSeeProcessor&);
+    ~Workspace() override;
+
+    juce::Component& panel (int index);
+    static const char* panelName (int index);
+    static const char* panelShortName (int index);
+    static Setting panelSetting (int index);          // its on / off setting
+
+    bool isPopped (int index) const                     { return windows[(size_t) index] != nullptr; }
+    bool isInUse() const;
+
+    /** Panels that are switched on and not in a window of their own. */
+    std::array<bool, numPanels> dockedPanels() const;
+
+    void popOut (int index);
+    void dock (int index);
+    void setEditor (FrequenSeeEditor* e)                { editor = e; }
+
+    void applySettings();
+
+    /** Restarts the loudness measurement and the long-term average spectrum. */
+    void resetMeasurement();
+
+    /** The reference spectrum is shared by every FrequenSee in the session:
+        capture it on the reference track, compare against it on the master. */
+    bool canCaptureReference() const;
+    void captureReference();
+    void clearReference();
+    bool hasReference() const                           { return ! ui.reference.empty(); }
+    void showReferenceMenu (juce::Component& target);
+
+    /** Advances all displays by `dt` seconds. Normally driven by the timer. */
+    void advanceFrame (float dt);
+
+    Ui ui;
+    LookAndFeel lookAndFeel;
+    bool frozen = false;
+
+    /** One tooltip window for every FrequenSee in the process, so two
+        instances never show the same tip twice. */
+    juce::SharedResourcePointer<juce::TooltipWindow> tooltipWindow;
+
+private:
+    class Window;
+
+    void timerCallback() override;
+    void closePopout (int index);
+    void syncReference();
+    void updateReferenceOffset();
+
+    FrequenSeeProcessor& processor;
+    FrequenSeeEditor* editor = nullptr;
+
+    SpectrumView spectrum { ui };
+    FieldView field;
+    LevelView levels;
+    HistoryView history;
+    WaveformView waveform;
+    StatsView stats;
+    ScopeView scope { ui };
+    SpectrogramView spectrogram { ui };
+    VuView vu;
+
+    std::array<std::unique_ptr<Window>, numPanels> windows;
+
+    double lastTime = 0.0;
+    int frame = 0, slowDivider = 6, seenStateVersion = -1, spectrogramLook = -1;
+    uint32_t seenReferenceVersion = 0;
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE (Workspace)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Workspace)
+};
+
+//==============================================================================
+/** A row of on / off switches in the header, one per panel. */
+class PanelToggles final : public juce::Component,
+                           public juce::TooltipClient
+{
+public:
+    PanelToggles (Ui& u, FrequenSeeProcessor& p) : ui (u), processor (p)   {}
+
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    juce::String getTooltip() override;
+
+    std::function<void (int)> onToggle;
+
+private:
+    juce::Rectangle<int> cell (int position) const;
+    int positionAt (juce::Point<int>) const;
+
+    Ui& ui;
+    FrequenSeeProcessor& processor;
     int hovered = -1;
 };
 
 } // namespace af
 
 //==============================================================================
-class FrequenSeeEditor final : public juce::AudioProcessorEditor,
-                                 private juce::Timer
+/** The plugin window: header, settings and whichever panels are docked. */
+class FrequenSeeEditor final : public juce::AudioProcessorEditor
 {
 public:
-    explicit FrequenSeeEditor (FrequenSeeProcessor&);
+    FrequenSeeEditor (FrequenSeeProcessor&, af::Workspace&);
     ~FrequenSeeEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void parentHierarchyChanged() override;
 
-    /** Advances all displays by `dt` seconds. Normally driven by the timer. */
-    void advanceFrame (float dt);
+    void advanceFrame (float dt)                        { workspace.advanceFrame (dt); }
     void setSettingsVisible (bool);
+    af::LayoutOverlay& getLayoutOverlay()               { return overlay; }
+    af::Workspace& getWorkspace()                       { return workspace; }
+
+    /** Called by the workspace when a panel was popped out, docked or toggled. */
+    void panelsChanged();
 
 private:
-    void timerCallback() override;
-    void applySettings();
+    void applyWindowOptions();
 
     FrequenSeeProcessor& processor;
-    af::Ui ui;
-    juce::LookAndFeel_V4 lookAndFeel;
+    af::Workspace& workspace;
+    af::Ui& ui;
 
-    af::SpectrumView spectrum { ui };
-    af::FieldView field;
-    af::LevelView levels;
-    af::HistoryView history;
-    af::StatsView stats;
-    af::HeaderButton resetButton { ui, "RESET" }, freezeButton { ui, "FREEZE" }, settingsButton { ui, "SETTINGS" };
+    af::HeaderButton refButton { ui, "REF", af::help::refButton }, resetButton { ui, "RESET", af::help::resetButton },
+                     freezeButton { ui, "FREEZE", af::help::freezeButton }, settingsButton { ui, "SETTINGS", af::help::settingsBtn };
+    af::PanelToggles toggles;
     af::SettingsPanel settingsPanel;
-
-    double lastTime = 0.0;
-    int frame = 0, slowDivider = 6, seenStateVersion = -1;
-    bool frozen = false;
+    af::LayoutOverlay overlay;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FrequenSeeEditor)
 };

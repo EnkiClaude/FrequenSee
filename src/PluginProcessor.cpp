@@ -8,9 +8,10 @@ const std::array<SettingInfo, sCount>& settingInfos()
 {
     static const std::array<SettingInfo, sCount> infos {{
         { "theme",       "Theme",         "Appearance", { "Midnight", "Aurora", "Ember", "Neon", "Mono", "Paper" }, 0 },
-        { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars", "Segments", "Mirror", "Stems" }, 0 },
+        { "style",       "Spectrum",      "Appearance", { "Filled", "Line", "Bars", "Segments", "Mirror", "Stems", "Steps" }, 0 },
         { "glow",        "Glow",          "Appearance", { "Off", "On" }, 1 },
         { "fps",         "Frame rate",    "Appearance", { "30 fps", "60 fps" }, 1 },
+        { "tooltips",    "Tooltips",      "Appearance", { "Off", "On" }, 1 },
 
         { "fft",         "Resolution",    "Spectrum",   { "2048", "4096", "8192" }, 1 },
         { "channels",    "Channels",      "Spectrum",   { "Stereo", "Left / Right", "Mid / Side" }, 0 },
@@ -19,12 +20,29 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "tilt",        "Tilt",          "Spectrum",   { "Flat", "3 dB/oct", "4.5 dB/oct" }, 2 },
         { "range",       "Range",         "Spectrum",   { "60 dB", "90 dB", "120 dB" }, 1 },
         { "peakhold",    "Peak hold",     "Spectrum",   { "Off", "On" }, 1 },
+        { "refmatch",    "Reference level", "Spectrum", { "As captured", "Matched" }, 1 },
 
-        { "fieldstyle",  "Style",         "Stereo field", { "Ridges", "Mesh", "Pins", "Arcs" }, 0 },
+        { "fieldstyle",  "Style",         "Stereo field", { "Ridges", "Mesh", "Pins", "Arcs", "Glass", "Blocks" }, 0 },
         { "autorotate",  "Drift",         "Stereo field", { "Off", "On" }, 1 },
 
-        { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Streaming", "-16 LUFS  Podcast", "-23 LUFS  Broadcast" }, 1 },
+        { "target",      "Target",        "Loudness",   { "-9 LUFS  Club", "-14 LUFS  Spotify / YouTube", "-16 LUFS  Apple Music", "-23 LUFS  EBU R128", "-24 LUFS  ATSC A/85", "-11 LUFS  Loud master" }, 1 },
         { "resetonplay", "Reset on play", "Loudness",   { "Off", "On" }, 0 },
+
+        { "wavecolour",  "Waveform colour", "Meters",   { "Spectral", "Theme" }, 0 },
+        { "scopetime",   "Oscilloscope",  "Meters",     { "5 ms", "20 ms", "50 ms", "100 ms" }, 1 },
+        { "vuref",       "0 VU",          "Meters",     { "-14 dBFS", "-18 dBFS", "-20 dBFS" }, 1 },
+
+        { "showspectrum", "Spectrum",        "Panels", { "Off", "On" }, 1 },
+        { "showfield",    "Stereo field",    "Panels", { "Off", "On" }, 1 },
+        { "showwaveform", "Waveform",        "Panels", { "Off", "On" }, 1 },
+        { "showscope",    "Oscilloscope",    "Panels", { "Off", "On" }, 0 },
+        { "showspectrogram", "Spectrogram",  "Panels", { "Off", "On" }, 0 },
+        { "showvu",       "VU meters",       "Panels", { "Off", "On" }, 0 },
+        { "showhistory",  "Loudness history", "Panels", { "Off", "On" }, 1 },
+        { "showlevels",   "Level meters",    "Panels", { "Off", "On" }, 1 },
+        { "showstats",    "Readouts",        "Panels", { "Off", "On" }, 1 },
+
+        { "poptop",       "Keep on top",     "Pop-out windows", { "Off", "On" }, 1 },
     }};
     return infos;
 }
@@ -42,6 +60,7 @@ FrequenSeeProcessor::FrequenSeeProcessor()
         settings[i].store (infos[i].defaultIndex);
 
     meter.prepare (48000.0, 2);
+    waveform.prepare (48000.0);
 }
 
 void FrequenSeeProcessor::setSetting (af::Setting s, int index) noexcept
@@ -61,6 +80,7 @@ void FrequenSeeProcessor::prepareToPlay (double sampleRate, int)
 {
     analysisRate.store (sampleRate);
     meter.prepare (sampleRate, juce::jmax (1, getTotalNumInputChannels()));
+    waveform.prepare (sampleRate);
     wasPlaying = false;
 }
 
@@ -85,6 +105,7 @@ void FrequenSeeProcessor::analyse (const juce::AudioBuffer<float>& buffer) noexc
 
     const float* in[2] = { buffer.getReadPointer (0), buffer.getReadPointer (channels > 1 ? 1 : 0) };
     meter.process (in, channels, n);
+    waveform.process (in[0], in[1], n);
 
     // The spectrum / field analysis runs on the UI thread, and only while an editor is showing.
     if (editorOpen.load (std::memory_order_relaxed))
@@ -113,6 +134,15 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
 
     xml.setAttribute ("width", editorWidth);
     xml.setAttribute ("height", editorHeight);
+    xml.addChildElement (layout.toXml().release());
+
+    if (! reference.empty())
+    {
+        juce::StringArray values;
+        for (float v : reference)
+            values.add (juce::String (v, 2));
+        xml.createNewChildElement ("Reference")->addTextElement (values.joinIntoString (" "));
+    }
     copyXmlToBinary (xml, dest);
 }
 
@@ -129,13 +159,38 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
 
         editorWidth  = xml->getIntAttribute ("width", editorWidth);
         editorHeight = xml->getIntAttribute ("height", editorHeight);
+        if (auto* saved = xml->getChildByName ("Layout"))
+            layout = af::PanelLayout::fromXml (*saved);
+
+        reference.clear();
+        if (auto* saved = xml->getChildByName ("Reference"))
+        {
+            auto values = juce::StringArray::fromTokens (saved->getAllSubText(), " ", {});
+            values.removeEmptyStrings();
+            if (values.size() == af::SpectrumEngine::numPoints)
+                for (const auto& v : values)
+                    reference.push_back (v.getFloatValue());
+        }
         stateVersion.fetch_add (1);
     }
 }
 
+FrequenSeeProcessor::~FrequenSeeProcessor()
+{
+    workspace.reset();   // closes any pop-out windows that are still open
+}
+
 juce::AudioProcessorEditor* FrequenSeeProcessor::createEditor()
 {
-    return new FrequenSeeEditor (*this);
+    if (workspace == nullptr)
+        workspace = std::make_unique<af::Workspace> (*this);
+    return new FrequenSeeEditor (*this, *workspace);
+}
+
+void FrequenSeeProcessor::releaseWorkspaceIfUnused()
+{
+    if (workspace != nullptr && ! workspace->isInUse())
+        workspace.reset();
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

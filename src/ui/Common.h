@@ -27,6 +27,63 @@ inline Theme themeFor (int index)
     }
 }
 
+/** Look and feel for menus and tooltips. Tooltips get a small title (the
+    text before the first colon) and wrap to a readable width. */
+class LookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    static constexpr float padding = 10.0f, maxWidth = 330.0f;
+
+    static juce::TextLayout layoutTooltip (const juce::String& text, juce::Colour title, juce::Colour body)
+    {
+        juce::AttributedString s;
+        s.setJustification (juce::Justification::topLeft);
+        s.setWordWrap (juce::AttributedString::byWord);
+        s.setLineSpacing (2.0f);
+
+        const int colon = text.indexOfChar (':');
+        const int newline = text.indexOfChar ('\n');
+        if (colon > 0 && colon < 48 && (newline < 0 || colon < newline))
+        {
+            s.append (text.substring (0, colon + 1), juce::FontOptions (12.5f).withStyle ("Bold"), title);
+            s.append (text.substring (colon + 1), juce::FontOptions (12.5f), body);
+        }
+        else
+        {
+            s.append (text, juce::FontOptions (12.5f), body);
+        }
+
+        juce::TextLayout layout;
+        layout.createLayout (s, maxWidth);
+        return layout;
+    }
+
+    juce::Rectangle<int> getTooltipBounds (const juce::String& text, juce::Point<int> pos, juce::Rectangle<int> area) override
+    {
+        const auto layout = layoutTooltip (text, juce::Colours::white, juce::Colours::white);
+        const int w = (int) std::ceil (layout.getWidth() + padding * 2.0f);
+        const int h = (int) std::ceil (layout.getHeight() + padding * 2.0f);
+        return juce::Rectangle<int> (pos.x > area.getCentreX() ? pos.x - (w + 12) : pos.x + 18,
+                                     pos.y > area.getCentreY() ? pos.y - (h + 8)  : pos.y + 18, w, h)
+                   .constrainedWithin (area);
+    }
+
+    void drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height) override
+    {
+        const auto bounds = juce::Rectangle<float> ((float) width, (float) height);
+        g.setColour (findColour (juce::TooltipWindow::backgroundColourId));
+        g.fillRoundedRectangle (bounds, 6.0f);
+        g.setColour (findColour (juce::TooltipWindow::outlineColourId));
+        g.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
+
+        const auto body = findColour (juce::TooltipWindow::textColourId);
+        layoutTooltip (text, findColour (juce::PopupMenu::highlightedTextColourId).interpolatedWith (accent, 0.85f), body.withAlpha (0.85f))
+            .draw (g, bounds.reduced (padding));
+    }
+
+    juce::Colour accent { juce::Colours::white };
+};
+
 /** Everything the views share. Owned by the editor. */
 struct Ui
 {
@@ -34,11 +91,18 @@ struct Ui
     SpectrumEngine engine;
 
     int   style      = 0;       // spectrum: filled, line, bars, segments, mirror, stems
+    bool  waveTheme  = false;   // waveform coloured by theme instead of low/mid/high
     int   fieldStyle = 0;       // field: ridges, mesh, pins, arcs
     bool  glow       = true;
+    bool  tooltips   = true;
     bool  drift      = true;
     float rangeDb    = 90.0f;
     float targetLufs = -14.0f;
+
+    // Reference spectrum (stereo sum, untilted dBFS per display point; empty = none)
+    std::vector<float> reference;
+    float referenceOffset = 0.0f;   // dB added when drawing it (level matching)
+    bool  referenceMatched = false;
 };
 
 inline juce::Font uiFont (float height, bool bold = false)
@@ -79,11 +143,46 @@ inline juce::ColourGradient faded (juce::ColourGradient gradient, float alpha)
 /** Fills the component with the background and draws its rounded panel. */
 inline juce::Rectangle<float> drawPanel (juce::Graphics& g, juce::Rectangle<int> bounds, const Theme& t)
 {
-    g.fillAll (t.bg);
-    const auto panel = bounds.toFloat().reduced (4.0f);
+    // Panels repaint every frame, so each pixel is written once: the panel body
+    // as plain rectangles, and only the margin and the four corners need the
+    // background colour and the rounded shape.
+    constexpr int radius = 8;
+    const auto p = bounds.reduced (4);
+    if (p.getWidth() <= radius * 2 || p.getHeight() <= radius * 2)
+    {
+        g.fillAll (t.bg);
+        g.setColour (t.panel);
+        g.fillRoundedRectangle (p.toFloat(), (float) radius);
+        return p.toFloat();
+    }
+
+    juce::RectangleList<int> body;
+    body.addWithoutMerging (p.reduced (radius, 0));
+    body.addWithoutMerging ({ p.getX(), p.getY() + radius, radius, p.getHeight() - radius * 2 });
+    body.addWithoutMerging ({ p.getRight() - radius, p.getY() + radius, radius, p.getHeight() - radius * 2 });
+
+    {
+        juce::Graphics::ScopedSaveState outside (g);
+        for (const auto& r : body)
+            g.excludeClipRegion (r);
+        g.fillAll (t.bg);
+        g.setColour (t.panel);
+        g.fillRoundedRectangle (p.toFloat(), (float) radius);
+    }
+
     g.setColour (t.panel);
-    g.fillRoundedRectangle (panel, 8.0f);
-    return panel;
+    g.fillRectList (body);
+    return p.toFloat();
+}
+
+/** Small right-hand caption in a panel's title row. It stops short of the
+    corner, which is where the pop-out button appears. */
+inline void drawCornerNote (juce::Graphics& g, juce::Rectangle<float> panel, const Theme& t, const juce::String& text)
+{
+    g.setColour (t.dim);
+    g.setFont (capsFont());
+    g.drawText (text, panel.reduced (12.0f, 9.0f).withTrimmedRight (22.0f).removeFromTop (12.0f),
+                juce::Justification::centredRight, false);
 }
 
 inline void drawTitle (juce::Graphics& g, juce::Rectangle<float> panel, const Theme& t, const juce::String& title)

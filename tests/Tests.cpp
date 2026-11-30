@@ -52,6 +52,16 @@ void runMeterChecks()
         check ("997 Hz -23 dBFS: short-term", m.shortTerm.load(), -23.0, 0.1);
         check ("997 Hz -23 dBFS: true peak", m.truePeakMax.load(), -23.0, 0.1);
         check ("997 Hz mono-compatible: correlation", m.correlation.load(), 1.0, 0.01);
+        check ("997 Hz -23 dBFS: momentary max", m.momentaryMax.load(), -23.0, 0.1);
+        check ("997 Hz -23 dBFS: no overs", (double) m.overs.load(), 0.0, 0.0);
+    }
+    {   // two separate passages above -1 dBTP count as two overs
+        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 1.0, n, sine (997.0, -0.5));
+        feed (m, 1.0, n, sine (997.0, -20.0));
+        feed (m, 1.0, n, sine (997.0, -0.5));
+        feed (m, 1.0, n, sine (997.0, -20.0));
+        check ("two loud passages: overs", (double) m.overs.load(), 2.0, 0.0);
     }
     {
         af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
@@ -87,6 +97,7 @@ void runMeterChecks()
 /** A busy, deliberately "mix-like" test signal for the snapshot. */
 struct TestMix
 {
+    double bright = 1.0;   // scales hats and air
     juce::Random rng { 42 };
     double pinkL[3] = {}, pinkR[3] = {};
     int64_t n = 0;
@@ -121,7 +132,7 @@ struct TestMix
         const double lead = std::sin (twoPi * 1320.0 * t + 3.0 * std::sin (twoPi * 5.0 * t));   // panned right
         const double wide = std::sin (twoPi * 3100.0 * t) + 0.7 * std::sin (twoPi * 3600.0 * t); // out of phase
         const double airL = pink (rng, pinkL), airR = pink (rng, pinkR);
-        const double hat = (std::fmod (t * 4.0, 1.0) < 0.06 ? 1.0 : 0.15);
+        const double hat = (std::fmod (t * 4.0, 1.0) < 0.06 ? 1.0 : 0.15) * bright;
 
         const double a = 0.42 * kick + 0.30 * bass + 0.10 * chordL + 0.03 * lead + 0.05 * wide + 0.22 * hat * airL + 0.05 * (airL + airR);
         const double b = 0.42 * kick + 0.30 * bass + 0.10 * chordR + 0.12 * lead - 0.05 * wide + 0.22 * hat * airR + 0.05 * (airL + airR);
@@ -171,14 +182,173 @@ bool renderSnapshot (const juce::StringArray& args)
     std::printf ("audio thread: %.1f us per 10 ms block (%.3f%% of one core)\n", audioUs, audioUs / 100.0);
     std::printf ("ui analysis:  %.1f us per frame (FFT + ballistics, excluding painting)\n", frameUs);
 
+    if (args.size() > 8)
+    {
+        // Rearrange through the same code path as a real drag: ask the overlay
+        // where a panel would land at a given point, then apply it.
+        auto& overlay = view->getLayoutOverlay();
+        auto move = [&] (int panel, int x, int y)
+        {
+            const auto drop = overlay.dropAt ({ x, y }, panel);
+            std::printf ("drop panel %d at (%d, %d): %s\n", panel, x, y, drop.valid ? "ok" : "no target");
+            overlay.apply (drop, panel);
+            view->resized();
+        };
+
+        const int scenario = args[8].getIntValue();
+        const int w = view->getWidth(), h = view->getHeight();
+        if (scenario == 1)
+        {
+            move (af::pField, 30, h / 3);            // field to the far left
+            move (af::pStats, w / 2, 46);            // readouts along the top
+            processor.setSetting (af::sShowLevels, 0);
+        }
+        else if (scenario == 2)
+        {
+            move (af::pStats, w - 60, h / 2);        // readouts as a sidebar right of the field
+            move (af::pWaveform, w / 4, h - 12);     // waveform full width along the bottom
+            processor.setSetting (af::sShowHistory, 0);
+        }
+        else if (scenario == 3)
+        {
+            // New panels on, then pop two of them out into their own windows.
+            processor.setSetting (af::sShowScope, 1);
+            processor.setSetting (af::sShowSpectrogram, 1);
+            processor.setSetting (af::sShowVu, 1);
+            view->getWorkspace().applySettings();
+            view->getWorkspace().popOut (af::pVu);
+            view->getWorkspace().popOut (af::pScope);
+        }
+        else if (scenario == 5)
+        {
+            // capture a reference, then make the mix darker so the two differ
+            view->getWorkspace().captureReference();
+            mix.bright = 0.35;
+            for (int i = 0; i < 300; ++i)
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+            std::printf ("reference captured: %s\n", view->getWorkspace().hasReference() ? "yes" : "no");
+        }
+        else if (scenario == 6)
+        {
+            // Tooltips: the readouts and the layout handles return the right text.
+            view->advanceFrame (0.01f);
+            auto& ws = view->getWorkspace();
+            auto* stats = dynamic_cast<af::StatsView*> (&ws.panel (af::pStats));
+            const auto area = stats->getLocalBounds();
+            juce::String readoutTip;
+            for (int i = 0; i < 9; ++i)
+            {
+                const juce::Point<int> p (area.getX() + area.getWidth() * (2 * i + 1) / 18, area.getCentreY());
+                const auto tip = stats->tooltipAt (p);
+                std::printf ("tooltip readout %d: %s\n", i, tip.upToFirstOccurrenceOf (":", false, false).toRawUTF8());
+                if (i == 5)
+                    readoutTip = tip;
+            }
+
+            auto& overlay = view->getLayoutOverlay();
+            const auto spectrumBounds = ws.panel (af::pSpectrum).getBounds();
+            std::printf ("tooltip spectrum handle: %s\n",
+                         overlay.tooltipAt ({ spectrumBounds.getX() + 60, spectrumBounds.getY() + 14 }).upToFirstOccurrenceOf (":", false, false).toRawUTF8());
+            std::printf ("tooltip pop-out button: %s\n",
+                         overlay.tooltipAt ({ spectrumBounds.getRight() - 18, spectrumBounds.getY() + 14 }).upToFirstOccurrenceOf (" ", false, false).toRawUTF8());
+
+            // render one tooltip with the plugin's styling
+            juce::TooltipWindow tip (nullptr, 0);
+            tip.setLookAndFeel (&ws.lookAndFeel);
+            tip.displayTip ({ 300, 300 }, readoutTip);
+            const auto image = tip.createComponentSnapshot (tip.getLocalBounds(), true, 2.0f);
+            juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile ("tooltip.png");
+            out.deleteFile();
+            juce::FileOutputStream stream (out);
+            juce::PNGImageFormat().writeImageToStream (image, stream);
+            std::printf ("tooltip size: %d x %d\n", tip.getWidth(), tip.getHeight());
+            tip.setLookAndFeel (nullptr);
+        }
+        else if (scenario == 4)
+        {
+            processor.setSetting (af::sShowScope, 1);
+            processor.setSetting (af::sShowSpectrogram, 1);
+            processor.setSetting (af::sShowVu, 1);
+            view->getWorkspace().applySettings();
+        }
+        view->resized();
+        for (int i = 0; i < 30; ++i)
+        {
+            for (int k = 0; k < 480; ++k)
+                mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+            processor.processBlock (buffer, midi);
+            view->advanceFrame (0.01f);
+        }
+    }
+
+    if (juce::SystemStats::getEnvironmentVariable ("AF_PAINT_TIMES", {}).isNotEmpty())
+    {
+        // Average cost of one repaint of each visible panel at its current size,
+        // with the signal still moving between frames as it would live.
+        auto& ws = view->getWorkspace();
+        for (int i = 0; i < af::numPanels; ++i)
+        {
+            auto& panel = ws.panel (i);
+            if (! panel.isVisible() || panel.getWidth() <= 0)
+                continue;
+            for (float scale : { 1.0f, 2.0f })
+            {
+                constexpr int frames = 40;
+                double total = 0.0;
+                for (int f = 0; f < frames; ++f)
+                {
+                    for (int k = 0; k < 480; ++k)
+                        mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                    processor.processBlock (buffer, midi);
+                    view->advanceFrame (0.016f);
+                    const auto t0 = juce::Time::getHighResolutionTicks();
+                    auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, scale);
+                    total += juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+                }
+                std::printf ("paint %-18s %4d x %-4d @%.0fx  %6.2f ms\n", af::Workspace::panelName (i),
+                             panel.getWidth(), panel.getHeight(), scale, total * 1000.0 / frames);
+            }
+        }
+    }
+
     const auto paintStart = juce::Time::getMillisecondCounterHiRes();
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     std::printf ("full software repaint at 2x: %.1f ms\n", juce::Time::getMillisecondCounterHiRes() - paintStart);
 
+    auto save = [] (const juce::Image& img, const juce::File& file)
+    {
+        file.deleteFile();
+        juce::FileOutputStream stream (file);
+        return stream.openedOk() && juce::PNGImageFormat().writeImageToStream (img, stream);
+    };
+
     const juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile (args[0]);
-    out.deleteFile();
-    juce::FileOutputStream stream (out);
-    return stream.openedOk() && juce::PNGImageFormat().writeImageToStream (image, stream);
+    bool ok = save (image, out);
+
+    // Popped-out panels are no longer part of the editor: snapshot each one too.
+    auto& workspace = view->getWorkspace();
+    for (int i = 0; i < af::numPanels; ++i)
+        if (workspace.isPopped (i))
+        {
+            auto& panel = workspace.panel (i);
+            std::printf ("popped out: %s (%d x %d)\n", af::Workspace::panelName (i), panel.getWidth(), panel.getHeight());
+            ok = save (panel.createComponentSnapshot (panel.getLocalBounds(), true, 2.0f),
+                       out.getSiblingFile (out.getFileNameWithoutExtension() + "-pop" + juce::String (i) + ".png")) && ok;
+        }
+
+    // Close the plugin window while pop-outs are open: they must survive it,
+    // and go away cleanly with the processor.
+    const bool hadPopouts = workspace.isInUse() && processor.workspace != nullptr;
+    editor.reset();
+    if (hadPopouts)
+        std::printf ("after closing the editor: workspace %s\n", processor.workspace != nullptr ? "kept (pop-outs open)" : "released");
+
+    return ok;
 }
 }
 

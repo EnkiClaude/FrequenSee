@@ -3,6 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "dsp/LoudnessMeter.h"
 #include "dsp/SpectrumEngine.h"
+#include "dsp/WaveformHistory.h"
+#include "Layout.h"
 
 namespace af
 {
@@ -11,10 +13,14 @@ namespace af
     nothing to automate, so they are simply saved with the plugin state. */
 enum Setting
 {
-    sTheme = 0, sStyle, sGlow, sFps,
-    sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold,
+    sTheme = 0, sStyle, sGlow, sFps, sTooltips,
+    sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold, sRefMatch,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
+    sWaveColour, sScopeTime, sVuRef,
+    sShowSpectrum, sShowField, sShowWaveform, sShowScope, sShowSpectrogram, sShowVu,
+    sShowHistory, sShowLevels, sShowStats,
+    sPopTop,
     sCount
 };
 
@@ -29,6 +35,8 @@ struct SettingInfo
 
 const std::array<SettingInfo, sCount>& settingInfos();
 
+class Workspace;
+
 } // namespace af
 
 //==============================================================================
@@ -36,6 +44,7 @@ class FrequenSeeProcessor final : public juce::AudioProcessor
 {
 public:
     FrequenSeeProcessor();
+    ~FrequenSeeProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -68,11 +77,22 @@ public:
 
     af::LoudnessMeter meter;
     af::AnalysisFifo fifo;
+    af::WaveformHistory waveform;
 
     std::atomic<bool> editorOpen { false };
     std::atomic<double> analysisRate { 48000.0 };
     std::atomic<int> stateVersion { 0 };   // bumped when a host restores state
     int editorWidth = 1040, editorHeight = 640;
+    af::PanelLayout layout = af::PanelLayout::defaults();   // message thread only
+
+    /** The views and their pop-out windows. Lives while the editor or any
+        pop-out window is open, so pop-outs outlast the plugin window. */
+    std::unique_ptr<af::Workspace> workspace;
+    void releaseWorkspaceIfUnused();
+    std::array<juce::Rectangle<int>, af::numPanels> popoutBounds;   // last position of each pop-out
+
+    /** Captured reference spectrum, saved with the project (message thread only). */
+    std::vector<float> reference;
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;

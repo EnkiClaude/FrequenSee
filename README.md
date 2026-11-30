@@ -25,24 +25,91 @@ will cancel in mono?". Drag to orbit, double-click to reset.
 
 | Readout | Meaning |
 | --- | --- |
-| Momentary / Short term / Integrated | ITU-R BS.1770-4 / EBU R 128 loudness (400 ms, 3 s, gated programme), with the distance to your target |
+| Momentary / Short term / Integrated | ITU-R BS.1770-4 / EBU R 128 loudness (400 ms, 3 s, gated programme), with the highest momentary and short-term values and the distance to your target |
 | Range | EBU Tech 3342 loudness range (LRA) |
-| True peak | Inter-sample peak (4x oversampled), held until reset; amber above -1 dBTP, red at 0 |
+| True peak | Inter-sample peak (4x oversampled), held until reset; amber above -1 dBTP, red at 0. Counts every time the signal goes over -1 dBTP, the ceiling most streaming services ask for |
 | PLR | Peak-to-loudness ratio (true peak minus integrated) |
 | PSR | Peak-to-short-term ratio: how squashed the last three seconds are |
 | Correlation / Width | Phase correlation, side-to-total energy and left / right balance |
 
 Plus L / R true-peak bars and two minutes of loudness history against the target line.
 
+**Waveform** – the last 17 seconds, coloured by frequency content the way DJ software does
+it: red where the lows dominate, green for mids, blue for highs, and blends in between (a
+kick with a hat on top reads magenta). Switch it to theme colours in Settings.
+
+**Oscilloscope** – a triggered trace of the last 5 – 100 ms, locked to a zero crossing so a
+steady tone stands still. Follows the spectrum's channel mode (sum, left / right, mid / side).
+
+**Spectrogram** – a scrolling heat map of the last 13 seconds: frequency across, time running
+down, level as colour.
+
+**VU meters** – a pair of classic needle meters with the analogue scale and 300 ms
+ballistics. 0 VU is a sine at -18 dBFS by default (-14 or -20 in Settings).
+
+These three are off by default; switch them on from the top bar.
+
+![All nine panels](docs/panels.png)
+
+**Loudness targets** – Spotify / YouTube (-14 LUFS), Apple Music (-16), EBU R128 (-23),
+ATSC A/85 (-24), club (-9) and loud master (-11), in Settings → Loudness.
+
+**Loudness report** – click the readouts for **Copy loudness report**: integrated, range, true
+peak, overs, PLR and maxima as text, ready to paste into notes or an email to a client.
+
+**Reference spectrum** – compare your track's tonal balance against another one:
+
+1. Put FrequenSee on the reference track, play it for a while, then click **REF** in the top bar
+   and choose **Capture this track's average**. This captures the long-term average spectrum,
+   not a single moment.
+2. Every FrequenSee in the session now shows it as a dashed line, for example the one on your
+   master. Hovering the spectrum shows how many dB you are above or below it at that frequency.
+3. **Match level** (on by default) shifts the reference to your track's level, so a louder
+   reference shows differences in tone, not volume.
+
+The reference is saved with the project. **RESET** restarts the loudness measurement and the
+average together.
+
+![Reference overlay](docs/reference.png)
+
+**Tooltips** – hover any readout, panel title, top-bar button or setting for a short
+explanation of what it shows and what a good value looks like. Turn them off in
+Settings → Appearance once you know your way around.
+
+## Arranging the window
+
+- **Resize a panel:** drag the gap between two panels, sideways or up and down.
+- **Move a panel:** drag it by its top edge (a small grip appears) and drop it on the left,
+  right, top or bottom half of another panel, or on the very top or bottom of the window to
+  give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
+- **Show or hide a panel:** click its name in the top bar (SPEC, SGRAM, WAVE, SCOPE, FIELD,
+  HIST, VU, LEVELS, STATS); an underline marks the ones that are on. The same switches are
+  in Settings → Panels, where **Reset layout** puts everything back.
+- **Pop a panel out:** hover its top edge and click the small window icon in its top-right
+  corner. The panel moves into a floating window of its own that you can resize and put on
+  another screen; closing that window docks it again.
+
+Pop-out windows stay open when the host hides or closes the plugin window, so a meter can
+stay on screen while you work on other tracks. **Keep on top** (Settings → Pop-out windows,
+on by default) holds them above other windows. The host owns the main plugin window, so
+that one can only be kept on top by the host itself (or in the standalone app, where the
+setting applies to it too).
+
+The arrangement is saved with the project, like every other setting.
+
+![Two custom arrangements](docs/layouts.png)
+
 ## Customising
 
 **Settings** (top right):
 
 - six themes: Midnight, Aurora, Ember, Neon, Mono, Paper
-- six spectrum styles: Filled, Line, Bars, Segments, Mirror (level grows out from a centre
-  line; with two channels one takes each half) and Stems
-- four stereo-field styles: Ridges, Mesh (see-through wireframe), Pins (a dot per band on a
-  bar as wide as the band) and Arcs (listener at the front, bass close, air far away)
+- seven spectrum styles: Filled, Line, Bars, Segments (LED matrix), Mirror (level grows out
+  from a centre line; with two channels one takes each half), Stems and Steps
+- six stereo-field styles: Ridges, Mesh (see-through wireframe), Pins (a dot per band on a
+  bar as wide as the band), Arcs (listener at the front, bass close, air far away), Glass
+  (translucent ridges, so nothing hides behind the bass) and Blocks
+- waveform colour: spectral or theme
 - glow, frame rate, every analyser option above, field drift, loudness target
   (-9, -14, -16, -23 LUFS) and reset-on-play
 
@@ -54,12 +121,35 @@ Everything is saved with the project.
 
 ## Performance
 
-- The audio thread only runs the loudness filters, the true-peak interpolator and a lock-free
-  copy: about 0.2 % of one core at 48 kHz stereo, no allocation, no locks. Gating uses
-  histograms, so memory is fixed however long the session runs.
-- FFTs run on the UI thread, and only while the window is open.
-- Drawing is plain vector graphics with no OpenGL context. Static grids are cached, numbers
-  repaint only when their text changes, and nothing repaints at all while the input is silent.
+- The audio thread only runs the loudness filters, the true-peak interpolator, the waveform
+  bands and a lock-free copy: about 0.2-0.3 % of one core at 48 kHz stereo, with no allocation
+  and no locks. Gating uses histograms, so memory is fixed however long the session runs.
+- FFTs run on the UI thread, and only while a FrequenSee window is open.
+- Drawing is plain vector graphics with no OpenGL context. Static parts (grids, the VU dials,
+  the shading under the spectrum) are cached as images, numbers repaint only when their text
+  changes, and nothing repaints while the input is silent.
+- The oscilloscope, spectrogram and 3D field are the most expensive panels to draw. With
+  everything on, **Frame rate → 30 fps** halves the drawing work and **Glow → Off** trims it
+  further; hiding panels you are not using helps most.
+
+`FrequenSeeTests` prints the cost of one repaint of every panel when run with
+`AF_PAINT_TIMES=1`.
+
+## Installing
+
+Download the build for your system from the **Artifacts** at the bottom of a successful run
+on the repository's **Actions** page.
+
+**macOS:** open `FrequenSee-macOS` and double-click **FrequenSee.pkg**. It installs the VST3 and
+the AU into `/Library/Audio/Plug-Ins` and removes any copies you installed by hand into your
+own plug-in folders, so there are no duplicates. The package is not notarised, so the first
+time macOS refuses to open it: go to **System Settings → Privacy & Security**, click
+**Open Anyway** next to the FrequenSee message, and open it again. Then restart your DAW and
+rescan plug-ins.
+
+**Windows:** copy `FrequenSee.vst3` into `C:\Program Files\Common Files\VST3`.
+
+**Linux:** copy `FrequenSee.vst3` into `~/.vst3`.
 
 ## Building
 
@@ -83,8 +173,17 @@ sudo apt install libasound2-dev libx11-dev libxext-dev libxrandr-dev libxinerama
                  libxcursor-dev libfreetype6-dev libfontconfig1-dev
 ```
 
-Every pull request and every push to `main` is also built for macOS, Windows and Linux by GitHub Actions; the plugins can be
-downloaded from the run's artifacts.
+Every pull request and every push to `main` is also built for macOS, Windows and Linux by
+GitHub Actions. Each build then checks the plugins the way a host would before publishing them:
+
+- the meter self-test below;
+- [pluginval](https://github.com/Tracktion/pluginval) at its strictest level (10) on every
+  plugin format: loading, processing at different sample rates and block sizes, saving and
+  restoring state, opening and closing the editor, and threading;
+- on macOS, the installer package is built, installed on the build machine and the AU is checked
+  with Apple's `auval`, so the package itself is tested.
+
+pluginval's logs are kept as a separate artifact for each platform.
 
 ### Tests
 

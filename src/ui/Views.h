@@ -2,6 +2,9 @@
 
 #include "Common.h"
 #include "../dsp/LoudnessMeter.h"
+#include "../dsp/WaveformHistory.h"
+#include "Help.h"
+#include "../Layout.h"
 
 namespace af
 {
@@ -14,7 +17,8 @@ class SpectrumView final : public juce::Component
 public:
     explicit SpectrumView (Ui& u) : ui (u)      { setOpaque (true); }
 
-    void invalidate()                           { grid = {}; repaint(); }
+    void invalidate()                           { grid = {}; fillImage = {}; repaint(); }
+
     void resized() override                     { grid = {}; }
 
     void paint (juce::Graphics& g) override
@@ -41,27 +45,8 @@ public:
 
             switch (ui.style)
             {
-                case 2:   // bars
-                    drawBars (g, plot, e.curveA, two ? solidA : sweep, 0.9f, 4);
-                    if (two)
-                        drawBars (g, plot, e.curveB, solidB, 0.55f, 4);
-                    break;
-
-                case 3:   // segments: bars seen through a row of slots
-                {
-                    juce::Graphics::ScopedSaveState slots (g);
-                    juce::RectangleList<int> list;
-                    const int pitch = juce::jmax (4, juce::roundToInt (plot.getHeight() / 36.0f));
-                    for (int y = (int) plot.getBottom() - pitch; y > (int) plot.getY() - pitch; y -= pitch)
-                        list.addWithoutMerging ({ (int) plot.getX(), y + 1, (int) plot.getWidth() + 1, pitch - 2 });
-                    g.reduceClipRegion (list);
-
-                    drawBars (g, plot, e.curveA, two ? solidA : sweep, 0.95f, 5);
-                    if (two)
-                        drawBars (g, plot, e.curveB, solidB, 0.6f, 5);
-                    break;
-                }
-
+                case 2:  drawBars (g, plot, two, sweep);      break;
+                case 3:  drawSegments (g, plot, two, sweep);  break;
                 case 4:   // mirror
                     drawMirror (g, plot, two, sweep);
                     break;
@@ -72,17 +57,42 @@ public:
                         drawStems (g, plot, e.curveB, solidB, 0.5f);
                     break;
 
+                case 6:  drawSteps (g, plot, two, sweep);     break;
+
                 default:  // filled / line
                     drawCurves (g, plot, two, sweep);
                     break;
             }
 
-            if (showPeaks && ui.style != 4)
+            if (showPeaks && (ui.style < 2 || ui.style == 5 || ui.style == 6))
             {
                 buildCurve (curveB, plot, e.peakA);
                 g.setColour (t.text.withAlpha (0.28f));
                 g.strokePath (curveB, juce::PathStrokeType (1.0f));
             }
+
+            if (hasReference())
+            {
+                float db[SpectrumEngine::numPoints];
+                referenceCurve (db);
+                buildCurve (curveB, plot, db);
+                juce::Path dashed;
+                const float dashes[] = { 5.0f, 4.0f };
+                juce::PathStrokeType (1.4f).createDashedStroke (dashed, curveB, dashes, 2);
+                g.setColour (t.text.withAlpha (0.75f));
+                g.fillPath (dashed);
+            }
+        }
+
+        if (hasReference())
+        {
+            g.setFont (capsFont());
+            g.setColour (t.dim);
+            const auto label = juce::String ("REF")
+                             + (ui.referenceMatched ? "  MATCHED " + juce::String (ui.referenceOffset >= 0.0f ? "+" : "")
+                                                        + juce::String (ui.referenceOffset, 1) + " DB" : juce::String());
+            g.drawText (label, juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, 220.0f, 12.0f),
+                        juce::Justification::centredLeft, false);
         }
 
         if (two)
@@ -102,6 +112,19 @@ public:
     bool showPeaks = true, midSideLegend = false;
 
 private:
+    bool hasReference() const
+    {
+        return (int) ui.reference.size() == SpectrumEngine::numPoints && ui.style != 4;
+    }
+
+    /** The reference as drawn: with the display tilt and any level matching. */
+    void referenceCurve (float* db) const
+    {
+        const float tilt = ui.engine.getTilt();
+        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+            db[i] = ui.reference[(size_t) i] + tilt * SpectrumEngine::tiltFactor (i) + ui.referenceOffset;
+    }
+
     juce::Rectangle<float> plotArea() const
     {
         return getLocalBounds().toFloat().reduced (4.0f).withTrimmedLeft (38.0f).withTrimmedRight (12.0f)
@@ -126,10 +149,14 @@ private:
         float px = plot.getX(), py = yForDb (plot, db[0]);
         p.startNewSubPath (px, py);
 
+        // Corner-cutting through the points: as smooth as a curve at this
+        // density, but a plain polyline is far cheaper to stroke and fill.
+        p.preallocateSpace (SpectrumEngine::numPoints * 6 + 8);
         for (int i = 1; i < SpectrumEngine::numPoints; ++i)
         {
             const float x = plot.getX() + dx * (float) i, y = yForDb (plot, db[i]);
-            p.quadraticTo (px, py, (px + x) * 0.5f, (py + y) * 0.5f);
+            p.lineTo (px + (x - px) * 0.25f, py + (y - py) * 0.25f);
+            p.lineTo (px + (x - px) * 0.75f, py + (y - py) * 0.75f);
             px = x; py = y;
         }
         p.lineTo (px, py);
@@ -148,33 +175,47 @@ private:
             fill.lineTo (plot.getX(), plot.getBottom() + 4.0f);
             fill.closeSubPath();
 
-            if (two) g.setColour (t.a.withAlpha (0.20f));
-            else     g.setGradientFill (faded (sweep, 0.30f));
-            g.fillPath (fill);
+            // The colour sweep and the fade towards the floor are baked into one
+            // cached image, so each frame costs a single clipped image draw
+            // instead of two gradient fills.
+            const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+            const auto size = (plot.withHeight (plot.getHeight() + 4.0f).getSmallestIntegerContainer().toFloat() * scale).getSmallestIntegerContainer();
+            if (fillImage.isNull() || fillImage.getWidth() != size.getWidth() || fillImage.getHeight() != size.getHeight() || fillTwo != two)
+            {
+                fillTwo = two;
+                fillImage = juce::Image (juce::Image::ARGB, juce::jmax (1, size.getWidth()), juce::jmax (1, size.getHeight()), true);
+                juce::Graphics f (fillImage);
+                const float w = (float) fillImage.getWidth(), h = (float) fillImage.getHeight(), plotH = plot.getHeight() * scale;
+                if (two) f.setColour (t.a.withAlpha (0.20f));
+                else     f.setGradientFill (faded (juce::ColourGradient (t.a, 0.0f, 0.0f, t.b, w, 0.0f, false), 0.30f));
+                f.fillAll();
+                f.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plotH * 0.25f,
+                                                         t.panel.withAlpha (0.9f), 0.0f, plotH, false));
+                f.fillRect (0.0f, 0.0f, w, h);
+            }
 
-            // fade the fill out towards the floor
-            g.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plot.getY() + plot.getHeight() * 0.25f,
-                                                     t.panel.withAlpha (0.9f), 0.0f, plot.getBottom(), false));
-            g.fillPath (fill);
+            juce::Graphics::ScopedSaveState clipToFill (g);
+            g.reduceClipRegion (fill);
+            g.drawImage (fillImage, plot.withHeight (plot.getHeight() + 4.0f).getSmallestIntegerContainer().toFloat());
         }
 
         if (two)
         {
             buildCurve (curveB, plot, e.curveB);
             g.setColour (t.b.withAlpha (0.9f));
-            g.strokePath (curveB, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+            g.strokePath (curveB, juce::PathStrokeType (1.3f, juce::PathStrokeType::beveled));
         }
 
         if (ui.glow)
         {
             if (two) g.setColour (t.a.withAlpha (0.13f));
             else     g.setGradientFill (faded (sweep, 0.13f));
-            g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
+            g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::beveled));
         }
 
         if (two) g.setColour (t.a);
         else     g.setGradientFill (sweep);
-        g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved));
+        g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::beveled));
     }
 
     /** Level grows outwards from a centre line. With two channels the first
@@ -212,10 +253,10 @@ private:
             if (ui.glow)
             {
                 if (useSolid) g.setColour (solid.withAlpha (0.13f)); else g.setGradientFill (faded (sweep, 0.13f));
-                g.strokePath (p, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
+                g.strokePath (p, juce::PathStrokeType (5.0f, juce::PathStrokeType::beveled));
             }
             if (useSolid) g.setColour (solid); else g.setGradientFill (sweep);
-            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::beveled));
         };
 
         draw (curve, t.a, two);
@@ -260,33 +301,229 @@ private:
         g.fillPath (dots);
     }
 
-    void drawBars (juce::Graphics& g, juce::Rectangle<float> plot, const float* db,
-                   juce::ColourGradient fill, float alpha, int group) const
+    //==============================================================================
+    /** Loudest point in each of `count` equal slices of a curve. */
+    static void groupLevels (const float* db, int count, float* out) noexcept
     {
-        const int bars = SpectrumEngine::numPoints / group;
-        const float w = plot.getWidth() / (float) bars;
-        juce::Path p;
-
-        for (int b = 0; b < bars; ++b)
+        const int group = SpectrumEngine::numPoints / count;
+        for (int b = 0; b < count; ++b)
         {
             float v = db[b * group];
             for (int j = 1; j < group; ++j)
                 v = juce::jmax (v, db[b * group + j]);
+            out[b] = v;
+        }
+    }
 
-            const float y = yForDb (plot, v);
-            if (y < plot.getBottom() - 0.5f)
-                p.addRoundedRectangle (plot.getX() + w * (float) b + 1.0f, y, w - 2.0f, plot.getBottom() - y + 3.0f, 1.5f);
+    juce::ColourGradient brightSweep (juce::Rectangle<float> plot, bool two, bool second) const
+    {
+        const auto& t = ui.theme;
+        const auto c1 = (two ? (second ? t.b : t.a) : t.a).interpolatedWith (t.text, 0.55f);
+        const auto c2 = (two ? (second ? t.b : t.a) : t.b).interpolatedWith (t.text, 0.55f);
+        return { c1, plot.getX(), 0.0f, c2, plot.getRight(), 0.0f, false };
+    }
+
+    /** Fills `body` with the theme sweep, shaded darker towards the floor. */
+    void fillShaded (juce::Graphics& g, juce::Rectangle<float> plot, const juce::Path& body,
+                     bool two, bool second, const juce::ColourGradient& sweep, float alpha) const
+    {
+        const auto& t = ui.theme;
+        if (two) g.setColour ((second ? t.b : t.a).withAlpha (alpha));
+        else     g.setGradientFill (faded (sweep, alpha));
+        g.fillPath (body);
+
+        g.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plot.getY() + plot.getHeight() * 0.15f,
+                                                 t.panel.withAlpha (0.62f), 0.0f, plot.getBottom(), false));
+        g.fillPath (body);
+    }
+
+    /** Slim bars with a bright cap and a floating peak marker. With two
+        channels each bar splits into a left and a right half. */
+    void drawBars (juce::Graphics& g, juce::Rectangle<float> plot, bool two, const juce::ColourGradient& sweep)
+    {
+        constexpr int bars = 48;
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+        const float pitch = plot.getWidth() / (float) bars;
+        const float gap = juce::jlimit (2.0f, 5.0f, pitch * 0.3f);
+        const float w = pitch - gap, half = (w - 1.0f) * 0.5f;
+        float level[bars];
+
+        for (int channel = 0; channel < (two ? 2 : 1); ++channel)
+        {
+            groupLevels (channel == 0 ? e.curveA : e.curveB, bars, level);
+            const float bw = two ? half : w;
+            const float offset = gap * 0.5f + (channel == 1 ? half + 1.0f : 0.0f);
+            juce::Path body, caps;
+
+            for (int b = 0; b < bars; ++b)
+            {
+                const float y = yForDb (plot, level[b]);
+                if (y > plot.getBottom() - 1.0f)
+                    continue;
+
+                const float x = plot.getX() + pitch * (float) b + offset;
+                body.addRoundedRectangle (x, y, bw, plot.getBottom() - y + 4.0f, juce::jmin (2.0f, bw * 0.5f));
+                caps.addRectangle (x, y, bw, 2.0f);
+            }
+
+            fillShaded (g, plot, body, two, channel == 1, sweep, 0.88f);
+            g.setGradientFill (brightSweep (plot, two, channel == 1));
+            g.fillPath (caps);
         }
 
-        fill.point1 = { plot.getX(), 0.0f };
-        fill.point2 = { plot.getRight(), 0.0f };
-        g.setGradientFill (faded (fill, alpha));
-        g.fillPath (p);
+        if (showPeaks)
+        {
+            groupLevels (e.peakA, bars, level);
+            juce::Path marks;
+            for (int b = 0; b < bars; ++b)
+            {
+                const float y = yForDb (plot, level[b]);
+                if (y < plot.getBottom() - 4.0f)
+                    marks.addRectangle (plot.getX() + pitch * (float) b + gap * 0.5f, y - 3.5f, w, 1.5f);
+            }
+            g.setColour (t.text.withAlpha (0.4f));
+            g.fillPath (marks);
+        }
+    }
+
+    //==============================================================================
+    struct SegmentGrid
+    {
+        int cell = 8, rows = 1, gap = 2, bottom = 0;
+        juce::RectangleList<int> slots;   // the lit area of every row
+    };
+
+    /** The LED matrix geometry, shared by the cached unlit cells and the lit ones. */
+    SegmentGrid segmentGrid (juce::Rectangle<float> plot) const
+    {
+        SegmentGrid s;
+        s.cell   = juce::jmax (5, juce::roundToInt (plot.getHeight() / 30.0f));
+        s.rows   = juce::jmax (1, (int) plot.getHeight() / s.cell);
+        s.gap    = s.cell >= 8 ? 3 : 2;
+        s.bottom = (int) plot.getBottom();
+        for (int r = 0; r < s.rows; ++r)
+            s.slots.addWithoutMerging ({ (int) plot.getX(), s.bottom - (r + 1) * s.cell + s.gap,
+                                         (int) plot.getWidth() + 1, s.cell - s.gap });
+        return s;
+    }
+
+    static constexpr int maxSegmentColumns = 40;
+    int segmentColumns() const                  { return ui.engine.hasSecondCurve() ? 30 : maxSegmentColumns; }
+
+    void segmentColumn (juce::Rectangle<float> plot, int column, float& x, float& w) const
+    {
+        const float pitch = plot.getWidth() / (float) segmentColumns();
+        const float gap = juce::jlimit (2.0f, 5.0f, pitch * 0.26f);
+        x = std::round (plot.getX() + pitch * (float) column + gap * 0.5f);
+        w = std::round (pitch - gap);
+    }
+
+    /** LED matrix: unlit cells stay faintly visible, the top lit cell is brighter
+        and the held peak floats above as a single cell. */
+    void drawSegments (juce::Graphics& g, juce::Rectangle<float> plot, bool two, const juce::ColourGradient& sweep)
+    {
+        const auto& e = ui.engine;
+        const auto cells = segmentGrid (plot);
+        const int columns = segmentColumns();
+        float level[maxSegmentColumns], peak[maxSegmentColumns];
+
+        juce::Graphics::ScopedSaveState slots (g);
+        g.reduceClipRegion (cells.slots);
+
+        auto rowsLit = [&] (float db)
+        {
+            return juce::roundToInt ((float) cells.rows * juce::jlimit (0.0f, 1.0f, 1.0f + db / ui.rangeDb));
+        };
+
+        for (int channel = 0; channel < (two ? 2 : 1); ++channel)
+        {
+            groupLevels (channel == 0 ? e.curveA : e.curveB, columns, level);
+            groupLevels (e.peakA, columns, peak);
+            juce::Path body, tops, held;
+
+            for (int c = 0; c < columns; ++c)
+            {
+                float x, w;
+                segmentColumn (plot, c, x, w);
+                if (two)
+                {
+                    w = std::floor ((w - 1.0f) * 0.5f);
+                    if (channel == 1)
+                        x += w + 1.0f;
+                }
+
+                const int lit = rowsLit (level[c]);
+                if (lit > 0)
+                {
+                    body.addRectangle (x, (float) (cells.bottom - lit * cells.cell), w, (float) (lit * cells.cell));
+                    tops.addRectangle (x, (float) (cells.bottom - lit * cells.cell), w, (float) cells.cell);
+                }
+
+                const int heldRow = rowsLit (peak[c]);
+                if (showPeaks && channel == 0 && heldRow > lit)
+                    held.addRectangle (x, (float) (cells.bottom - heldRow * cells.cell), two ? w * 2.0f + 1.0f : w, (float) cells.cell);
+            }
+
+            fillShaded (g, plot, body, two, channel == 1, sweep, 0.92f);
+            g.setGradientFill (brightSweep (plot, two, channel == 1));
+            g.fillPath (tops);
+            g.setGradientFill (faded (brightSweep (plot, two, false), 0.5f));
+            g.fillPath (held);
+        }
+    }
+
+    //==============================================================================
+    /** A staircase outline: one flat step per band. */
+    void drawSteps (juce::Graphics& g, juce::Rectangle<float> plot, bool two, const juce::ColourGradient& sweep)
+    {
+        constexpr int steps = 60;
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+        const float w = plot.getWidth() / (float) steps;
+        float level[steps];
+
+        auto build = [&] (juce::Path& p, const float* db)
+        {
+            groupLevels (db, steps, level);
+            p.clear();
+            for (int b = 0; b < steps; ++b)
+            {
+                const float x = plot.getX() + w * (float) b, y = yForDb (plot, level[b]);
+                if (b == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+                p.lineTo (x + w, y);
+            }
+        };
+
+        build (curve, e.curveA);
+        juce::Path fill (curve);
+        fill.lineTo (plot.getRight(), plot.getBottom() + 4.0f);
+        fill.lineTo (plot.getX(), plot.getBottom() + 4.0f);
+        fill.closeSubPath();
+        fillShaded (g, plot, fill, two, false, sweep, 0.26f);
+
+        if (two)
+        {
+            build (curveB, e.curveB);
+            g.setColour (t.b.withAlpha (0.9f));
+            g.strokePath (curveB, juce::PathStrokeType (1.3f, juce::PathStrokeType::mitered));
+        }
+
+        if (ui.glow)
+        {
+            if (two) g.setColour (t.a.withAlpha (0.13f));
+            else     g.setGradientFill (faded (sweep, 0.13f));
+            g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::mitered));
+        }
+
+        if (two) g.setColour (t.a);
+        else     g.setGradientFill (sweep);
+        g.strokePath (curve, juce::PathStrokeType (1.5f, juce::PathStrokeType::mitered));
     }
 
     void drawLegend (juce::Graphics& g, juce::Rectangle<float> plot, const char* first, const char* second) const
     {
-        auto row = juce::Rectangle<float> (plot.getRight() - 130.0f, 13.0f, 130.0f, 12.0f);
+        auto row = juce::Rectangle<float> (plot.getRight() - 150.0f, 13.0f, 130.0f, 12.0f);
         g.setFont (capsFont());
         auto item = [&] (juce::Colour c, const char* text)
         {
@@ -317,9 +554,16 @@ private:
             g.fillEllipse (hover.x - 3.0f, yForDb (plot, db) - 3.0f, 6.0f, 6.0f);
         }
 
-        const juce::String text = formatFrequency (hz) + "   " + noteName (hz) + "   "
-                                + (db < -ui.rangeDb - 10.0f ? juce::String ("--") : juce::String (db, 1) + " dB");
-        auto box = juce::Rectangle<float> (170.0f, 22.0f)
+        juce::String text = formatFrequency (hz) + "   " + noteName (hz) + "   "
+                          + (db < -ui.rangeDb - 10.0f ? juce::String ("--") : juce::String (db, 1) + " dB");
+        if (hasReference() && db >= -ui.rangeDb - 10.0f)
+        {
+            float ref[SpectrumEngine::numPoints];
+            referenceCurve (ref);
+            const float d = db - ref[index];
+            text += "   " + juce::String (d >= 0.0f ? "+" : "") + juce::String (d, 1) + " vs ref";
+        }
+        auto box = juce::Rectangle<float> (hasReference() ? 260.0f : 170.0f, 22.0f)
                        .withPosition (hover.x + 10.0f, plot.getY() + 6.0f);
         if (box.getRight() > plot.getRight())
             box.setX (hover.x - 10.0f - box.getWidth());
@@ -348,6 +592,25 @@ private:
         drawTitle (g, panel, t, "SPECTRUM");
         const auto plot = plotArea();
 
+        // Segments fills the plot itself; Mirror has no dB axis.
+        const bool lines = ui.style != 3;
+        const bool dbAxis = ui.style != 4;
+
+        if (ui.style == 3)
+        {
+            juce::Graphics::ScopedSaveState slots (g);
+            g.reduceClipRegion (segmentGrid (plot).slots);
+            juce::Path cells;
+            for (int c = 0; c < segmentColumns(); ++c)
+            {
+                float x, cellWidth;
+                segmentColumn (plot, c, x, cellWidth);
+                cells.addRectangle (x, plot.getY(), cellWidth, plot.getHeight());
+            }
+            g.setColour (t.line.withAlpha (0.5f));
+            g.fillPath (cells);
+        }
+
         g.setFont (uiFont (10.0f));
 
         for (float decade = 10.0f; decade < 20000.0f; decade *= 10.0f)
@@ -360,8 +623,11 @@ private:
 
                 const bool major = (m == 1 || m == 2 || m == 5);
                 const float x = std::round (xForFrequency (plot, hz));
-                g.setColour (t.line.withAlpha (major ? 0.75f : 0.3f));
-                g.drawVerticalLine ((int) x, plot.getY(), plot.getBottom());
+                if (lines)
+                {
+                    g.setColour (t.line.withAlpha (major ? 0.75f : 0.3f));
+                    g.drawVerticalLine ((int) x, plot.getY(), plot.getBottom());
+                }
 
                 if (major)
                 {
@@ -375,12 +641,15 @@ private:
         }
 
         const float step = ui.rangeDb / 5.0f;
-        for (int i = 0; i <= 5 && ui.style != 4; ++i)
+        for (int i = 0; i <= 5 && dbAxis; ++i)
         {
             const float db = -step * (float) i;
             const float y = std::round (yForDb (plot, db));
-            g.setColour (t.line.withAlpha (0.75f));
-            g.drawHorizontalLine ((int) y, plot.getX(), plot.getRight());
+            if (lines)
+            {
+                g.setColour (t.line.withAlpha (0.75f));
+                g.drawHorizontalLine ((int) y, plot.getX(), plot.getRight());
+            }
             g.setColour (t.dim);
             g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> (panel.getX(), y - 6.0f, 28.0f, 12.0f),
                         juce::Justification::centredRight, false);
@@ -392,6 +661,9 @@ private:
     float gridScale = 0.0f;
     juce::Path curve, curveB;
     juce::Point<float> hover { -1.0f, -1.0f };
+    juce::Image fillImage;
+    bool fillTwo = false;
+
 };
 
 //==============================================================================
@@ -452,6 +724,8 @@ public:
                 case 1:  drawFloor (g); drawMesh (g);   drawLabels (g, false); break;
                 case 2:  drawFloor (g); drawPins (g);   drawLabels (g, false); break;
                 case 3:  drawArcs (g);                  drawLabels (g, true);  break;
+                case 4:  drawFloor (g); drawGlass (g);  drawLabels (g, false); break;
+                case 5:  drawFloor (g); drawBlocks (g); drawLabels (g, false); break;
                 default: drawFloor (g); drawRidges (g); drawLabels (g, false); break;
             }
         }
@@ -519,6 +793,30 @@ private:
         return d.height * std::exp (-(x - d.mid) * (x - d.mid) * d.inv);
     }
 
+    /** One band's ridge as a polyline. Stretches lying flat on the floor are
+        straight lines in any view, so their inner points are left out. */
+    void buildRidge (const Band& d, int steps)
+    {
+        const float flat = 0.0015f;
+        bool started = false;
+        path.clear();
+        float previous = 0.0f, current = profile (d, -1.0f);
+        for (int j = 0; j <= steps; ++j)
+        {
+            const float x = -1.0f + 2.0f * (float) j / (float) steps;
+            const float next = j < steps ? profile (d, -1.0f + 2.0f * (float) (j + 1) / (float) steps) : 0.0f;
+            const bool keep = j == 0 || j == steps || current > flat || previous > flat || next > flat;
+            if (keep)
+            {
+                const auto p = project (x, current, d.z);
+                if (started) path.lineTo (p); else path.startNewSubPath (p);
+                started = true;
+            }
+            previous = current;
+            current = next;
+        }
+    }
+
     void drawFloor (juce::Graphics& g) const
     {
         juce::Path floor;
@@ -549,15 +847,10 @@ private:
                 continue;
             }
 
-            path.clear();
-            for (int j = 0; j <= steps; ++j)
-            {
-                const float x = -1.0f + 2.0f * (float) j / (float) steps;
-                const auto p = project (x, profile (d, x), d.z);
-                if (j == 0) path.startNewSubPath (p); else path.lineTo (p);
-            }
+            buildRidge (d, steps);
 
-            g.setColour (ui.theme.panel.interpolatedWith (d.colour, 0.07f + 0.10f * d.level).withAlpha (0.93f));
+            // opaque: hides what is behind and is the cheapest fill to draw
+            g.setColour (ui.theme.panel.interpolatedWith (d.colour, 0.07f + 0.10f * d.level));
             g.fillPath (path);
             strokeBand (g, d);
         }
@@ -682,6 +975,77 @@ private:
         }
     }
 
+    /** Glass: the ridges as see-through sheets, so nothing hides behind the bass. */
+    void drawGlass (juce::Graphics& g)
+    {
+        constexpr int steps = 48;
+
+        for (int b = bands - 1; b >= 0; --b)
+        {
+            const auto& d = band[(size_t) b];
+
+            if (d.height < 0.004f)
+            {
+                g.setColour (d.colour.withAlpha (0.12f));
+                g.drawLine ({ project (-1.0f, 0.0f, d.z), project (1.0f, 0.0f, d.z) }, 1.0f);
+                continue;
+            }
+
+            buildRidge (d, steps);
+
+            g.setColour (d.colour.withAlpha (0.05f + 0.20f * d.level));
+            g.fillPath (path);
+            g.setColour (d.colour.withAlpha (0.25f + 0.6f * d.level));
+            g.strokePath (path, juce::PathStrokeType (1.0f, juce::PathStrokeType::beveled));
+        }
+    }
+
+    /** Blocks: a slab per band, as wide as the band is spread and as tall as it is loud. */
+    void drawBlocks (juce::Graphics& g)
+    {
+        const float depth = 1.0f / (float) (bands - 1);   // half the spacing between bands
+
+        for (int b = bands - 1; b >= 0; --b)
+        {
+            const auto& d = band[(size_t) b];
+
+            if (d.height < 0.004f)
+            {
+                g.setColour (d.colour.withAlpha (0.16f));
+                g.drawLine ({ project (-1.0f, 0.0f, d.z), project (1.0f, 0.0f, d.z) }, 1.0f);
+                continue;
+            }
+
+            const float l = juce::jmax (-1.0f, d.mid - d.sigma), r = juce::jmin (1.0f, d.mid + d.sigma);
+            const float alpha = 0.3f + 0.7f * d.level;
+
+            juce::Path top;
+            top.startNewSubPath (project (l, d.height, d.z));
+            top.lineTo (project (r, d.height, d.z));
+            top.lineTo (project (r, d.height, d.z + depth));
+            top.lineTo (project (l, d.height, d.z + depth));
+            top.closeSubPath();
+
+            path.clear();
+            path.startNewSubPath (project (l, 0.0f, d.z));
+            path.lineTo (project (l, d.height, d.z));
+            path.lineTo (project (r, d.height, d.z));
+            path.lineTo (project (r, 0.0f, d.z));
+            path.closeSubPath();
+
+            g.setColour (ui.theme.panel.withAlpha (0.93f));   // hide what is behind
+            g.fillPath (path);
+            g.fillPath (top);
+
+            g.setColour (d.colour.withAlpha (0.30f + 0.45f * d.level));
+            g.fillPath (top);
+            g.setColour (d.colour.withAlpha (0.10f + 0.22f * d.level));
+            g.fillPath (path);
+            g.setColour (d.colour.withAlpha (alpha));
+            g.strokePath (path, juce::PathStrokeType (1.0f + 0.5f * d.level));
+        }
+    }
+
     /** Strokes `path` as one band's outline. */
     void strokeBand (juce::Graphics& g, const Band& d)
     {
@@ -689,10 +1053,10 @@ private:
         if (ui.glow && d.level > 0.25f)
         {
             g.setColour (d.colour.withAlpha (0.14f * alpha));
-            g.strokePath (path, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
+            g.strokePath (path, juce::PathStrokeType (4.5f, juce::PathStrokeType::beveled));
         }
         g.setColour (d.colour.withAlpha (alpha));
-        g.strokePath (path, juce::PathStrokeType (1.0f + 0.7f * d.level, juce::PathStrokeType::curved));
+        g.strokePath (path, juce::PathStrokeType (1.0f + 0.7f * d.level, juce::PathStrokeType::beveled));
     }
 
     void drawLabels (juce::Graphics& g, bool arcs) const
@@ -783,10 +1147,13 @@ private:
 
 //==============================================================================
 /** Slim true-peak meters for left and right, with the held maximum. */
-class LevelView final : public juce::Component
+class LevelView final : public juce::Component,
+                        public juce::TooltipClient
 {
 public:
     LevelView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)    { setOpaque (true); }
+
+    juce::String getTooltip() override         { return ui.tooltips ? help::panel (pLevels) : ""; }
 
     /** Repaints only when a bar moved by a visible amount. */
     void refresh()
@@ -811,7 +1178,7 @@ public:
         g.setFont (capsFont (9.0f));
         g.setColour (t.dim);
         auto labels = area.removeFromBottom (12.0f);
-        const float barW = 5.0f, gap = 5.0f;
+        const float barW = juce::jlimit (5.0f, 18.0f, panel.getWidth() * 0.14f), gap = barW;
         const float x0 = area.getCentreX() - barW - gap * 0.5f;
 
         const juce::ColourGradient fill (t.a, 0.0f, area.getBottom(), t.b, 0.0f, area.getY(), false);
@@ -900,7 +1267,7 @@ public:
 
         g.setColour (t.dim);
         g.setFont (capsFont());
-        g.drawText ("2 MIN", panel.reduced (12.0f, 9.0f).removeFromTop (12.0f), juce::Justification::centredRight, false);
+        drawCornerNote (g, panel, t, "2 MIN");
 
         // target
         const float ty = yFor (ui.targetLufs);
@@ -919,7 +1286,7 @@ public:
         if (! line.isEmpty())
         {
             g.setGradientFill (juce::ColourGradient (t.a, plot.getX(), 0.0f, t.b, plot.getRight(), 0.0f, false));
-            g.strokePath (line, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved));
+            g.strokePath (line, juce::PathStrokeType (1.6f, juce::PathStrokeType::beveled));
         }
     }
 
@@ -959,11 +1326,602 @@ private:
 };
 
 //==============================================================================
-/** The row of mastering numbers along the bottom. */
-class StatsView final : public juce::Component
+/** Scrolling waveform coloured by frequency content, as DJ software draws it:
+    red where the lows dominate, green for mids, blue for highs, and blends in
+    between (a kick with a hi-hat on top reads magenta). Newest audio on the right. */
+class WaveformView final : public juce::Component
 {
 public:
-    StatsView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)     { setOpaque (true); }
+    WaveformView (Ui& u, WaveformHistory& w) : ui (u), wave (w)   { setOpaque (true); }
+
+    /** Repaints when new slices arrived, unless everything on screen is silence. */
+    void refresh()
+    {
+        const auto count = wave.count.load (std::memory_order_acquire);
+        if (count == shownCount)
+            return;
+
+        for (uint32_t i = juce::jmax (shownCount, count - juce::jmin (count, (uint32_t) WaveformHistory::size)); i != count; ++i)
+            silentRun = wave.read (i).peak > 0.0f ? 0 : silentRun + 1;
+
+        shownCount = count;
+        if (silentRun <= WaveformHistory::size + 2)
+            repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "WAVEFORM");
+
+        drawCornerNote (g, panel, t, "17 S");
+
+        const auto plot = panel.withTrimmedLeft (12.0f).withTrimmedRight (12.0f).withTrimmedTop (26.0f).withTrimmedBottom (8.0f);
+        if (plot.getWidth() < 4.0f || plot.getHeight() < 4.0f)
+            return;
+
+        const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f;
+        g.setColour (t.line.withAlpha (0.75f));
+        g.fillRect (plot.getX(), cy - 0.5f, plot.getWidth(), 1.0f);
+
+        constexpr int n = WaveformHistory::size;
+        const int columns = (int) plot.getWidth();
+        const auto count = shownCount;
+
+        for (int x = 0; x < columns; ++x)
+        {
+            // slices covered by this pixel column; the loudest one sets height and colour
+            const int first = x * n / columns, last = juce::jmax (first + 1, (x + 1) * n / columns);
+            WaveformHistory::Slice loudest { 0.0f, 0.0f, 0.0f, 0.0f };
+
+            for (int k = first; k < last; ++k)
+            {
+                const int64_t index = (int64_t) count - n + k;
+                if (index < 0)
+                    continue;
+                const auto s = wave.read ((uint32_t) index);
+                if (s.peak > loudest.peak)
+                    loudest = s;
+            }
+
+            if (loudest.peak <= 0.0f)
+                continue;
+
+            const float h = juce::jmax (0.5f, half * std::pow (loudest.peak, 0.8f));
+            g.setColour (colourFor (loudest));
+            g.fillRect (plot.getX() + (float) x, cy - h, 1.0f, h * 2.0f);
+        }
+    }
+
+private:
+    juce::Colour colourFor (const WaveformHistory::Slice& s) const
+    {
+        const auto& t = ui.theme;
+        if (ui.waveTheme)
+        {
+            const float sum = s.low + s.mid + s.high;
+            return t.a.interpolatedWith (t.b, sum > 0.0f ? juce::jlimit (0.0f, 1.0f, (0.5f * s.mid + s.high) / sum * 1.4f) : 0.0f);
+        }
+
+        // Squaring pulls the dominant band forward so mixed material does not
+        // wash out to white; the small floor stops pure tones looking harsh.
+        auto channel = [] (float v) { return (juce::uint8) juce::roundToInt (38.0f + 217.0f * v * v * v); };
+        return juce::Colour (channel (s.low), channel (s.mid), channel (s.high));
+    }
+
+    Ui& ui;
+    WaveformHistory& wave;
+    uint32_t shownCount = 0;
+    int silentRun = 0;
+};
+
+//==============================================================================
+/** Triggered oscilloscope. The trace locks to a rising zero crossing so a
+    steady tone stands still. Follows the spectrum's channel mode: the sum, or
+    left / right, or mid / side as two traces. */
+class ScopeView final : public juce::Component
+{
+public:
+    explicit ScopeView (Ui& u) : ui (u)         { setOpaque (true); }
+
+    float windowMs = 20.0f;
+    double sampleRate = 48000.0;
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "OSCILLOSCOPE");
+        drawCornerNote (g, panel, t, juce::String (juce::roundToInt (windowMs)) + " MS");
+
+        const auto plot = panel.withTrimmedLeft (12.0f).withTrimmedRight (12.0f).withTrimmedTop (28.0f).withTrimmedBottom (10.0f);
+        if (plot.getWidth() < 8.0f || plot.getHeight() < 8.0f)
+            return;
+
+        const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f;
+        g.setColour (t.line.withAlpha (0.75f));
+        g.fillRect (plot.getX(), cy - 0.5f, plot.getWidth(), 1.0f);
+        g.setColour (t.line.withAlpha (0.35f));
+        for (float level : { -1.0f, -0.5f, 0.5f, 1.0f })
+            g.fillRect (plot.getX(), cy - level * half - 0.5f, plot.getWidth(), 1.0f);
+
+        // newest samples, plus some extra before them to look for a trigger point in
+        const int n = juce::jlimit (64, 4096, juce::roundToInt (windowMs * 0.001 * sampleRate));
+        const int search = juce::jmin (2048, SpectrumEngine::maxLatest - n);
+        e.copyLatest (a, b, n + search);
+
+        const auto mode = e.getMode();
+        for (int i = 0; i < n + search; ++i)
+        {
+            const float l = a[i], r = b[i];
+            if (mode != SpectrumEngine::leftRight)
+            {
+                a[i] = (l + r) * 0.5f;
+                b[i] = (l - r) * 0.5f;
+            }
+        }
+
+        int offset = search;
+        for (int i = search; i >= 1; --i)
+            if (a[i - 1] < 0.0f && a[i] >= 0.0f)
+            {
+                offset = i;
+                break;
+            }
+
+        juce::Graphics::ScopedSaveState clip (g);
+        g.reduceClipRegion (plot.expanded (0.0f, 2.0f).toNearestInt());
+
+        if (e.hasSecondCurve())
+        {
+            buildTrace (b + offset, n, plot);
+            g.setColour (t.b.withAlpha (0.85f));
+            g.strokePath (trace, juce::PathStrokeType (1.2f));
+        }
+
+        buildTrace (a + offset, n, plot);
+        const juce::ColourGradient sweep (t.a, plot.getX(), 0.0f, t.b, plot.getRight(), 0.0f, false);
+        const bool two = e.hasSecondCurve();
+        if (ui.glow)
+        {
+            if (two) g.setColour (t.a.withAlpha (0.13f)); else g.setGradientFill (faded (sweep, 0.13f));
+            g.strokePath (trace, juce::PathStrokeType (4.5f, juce::PathStrokeType::beveled));
+        }
+        if (two) g.setColour (t.a); else g.setGradientFill (sweep);
+        g.strokePath (trace, juce::PathStrokeType (1.4f, juce::PathStrokeType::beveled));
+    }
+
+private:
+    void buildTrace (const float* x, int n, juce::Rectangle<float> plot)
+    {
+        trace.clear();
+        const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f;
+        auto yFor = [=] (float v) { return cy - juce::jlimit (-1.05f, 1.05f, v) * half; };
+        const int columns = juce::jmax (2, (int) plot.getWidth());
+
+        if (n <= columns * 2)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float px = plot.getX() + plot.getWidth() * (float) i / (float) (n - 1);
+                if (i == 0) trace.startNewSubPath (px, yFor (x[i])); else trace.lineTo (px, yFor (x[i]));
+            }
+            return;
+        }
+
+        for (int c = 0; c < columns; ++c)   // more samples than pixels: draw each column's extent
+        {
+            const int first = c * n / columns, last = juce::jmax (first + 1, (c + 1) * n / columns);
+            float lo = x[first], hi = x[first];
+            for (int i = first + 1; i < last; ++i)
+            {
+                lo = juce::jmin (lo, x[i]);
+                hi = juce::jmax (hi, x[i]);
+            }
+            const float px = plot.getX() + (float) c;
+            if (c == 0) trace.startNewSubPath (px, yFor (lo)); else trace.lineTo (px, yFor (lo));
+            trace.lineTo (px, yFor (hi));
+        }
+    }
+
+    Ui& ui;
+    juce::Path trace;
+    float a[SpectrumEngine::maxLatest], b[SpectrumEngine::maxLatest];
+};
+
+//==============================================================================
+/** Scrolling heat map: frequency across, time running downwards (newest at the
+    top), level as colour. About 13 seconds of history. */
+class SpectrogramView final : public juce::Component
+{
+public:
+    explicit SpectrogramView (Ui& u) : ui (u)   { setOpaque (true); }
+
+    void invalidate()                           { image = {}; repaint(); }
+
+    /** Called once per analysis frame. */
+    void advance (float dt)
+    {
+        const auto& e = ui.engine;
+        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+            rowMax[i] = juce::jmax (rowMax[i], e.curveA[i]);
+
+        rowTime += dt;
+        if (rowTime >= rowSeconds)
+        {
+            rowTime = 0.0f;
+            writeRow();
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "SPECTROGRAM");
+        drawCornerNote (g, panel, t, "13 S");
+
+        const auto plot = panel.withTrimmedLeft (12.0f).withTrimmedRight (12.0f).withTrimmedTop (28.0f).withTrimmedBottom (22.0f);
+        if (plot.getWidth() < 8.0f || plot.getHeight() < 8.0f)
+            return;
+
+        g.setFont (uiFont (10.0f));
+        g.setColour (t.dim);
+        for (auto [hz, text] : { std::pair<float, const char*> { 50.0f, "50" }, { 100.0f, "100" }, { 200.0f, "200" }, { 500.0f, "500" },
+                                 { 1000.0f, "1k" }, { 2000.0f, "2k" }, { 5000.0f, "5k" }, { 10000.0f, "10k" } })
+        {
+            const float x = plot.getX() + plot.getWidth() * std::log (hz / SpectrumEngine::minFreq)
+                                                          / std::log (SpectrumEngine::maxFreq / SpectrumEngine::minFreq);
+            g.drawText (text, juce::Rectangle<float> (x - 20.0f, plot.getBottom() + 5.0f, 40.0f, 12.0f), juce::Justification::centred, false);
+        }
+
+        if (image.isNull())
+            return;
+
+        const auto area = plot.toNearestInt();
+        const int firstRows = rows - top;
+        const int split = area.getHeight() * firstRows / rows;
+
+        // The history is already stored at display resolution, so a plain
+        // nearest-pixel draw looks the same as smooth resampling and costs far less.
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        g.drawImage (image, area.getX(), area.getY(), area.getWidth(), split, 0, top, width, firstRows);
+        if (top > 0)
+            g.drawImage (image, area.getX(), area.getY() + split, area.getWidth(), area.getHeight() - split, 0, 0, width, top);
+    }
+
+private:
+    static constexpr int   rows = 256;
+    static constexpr int   width = 1024;   // columns per row, interpolated from the display points
+    static constexpr float rowSeconds = 0.05f;
+
+    void writeRow()
+    {
+        constexpr int n = SpectrumEngine::numPoints;
+
+        if (image.isNull())
+        {
+            image = juce::Image (juce::Image::RGB, width, rows, false);
+            image.clear (image.getBounds(), ui.theme.panel);
+            top = 0;
+
+            // quiet -> loud: panel, deep accent, accent, near-text
+            const auto& t = ui.theme;
+            juce::ColourGradient map (t.panel, 0.0f, 0.0f, t.a.interpolatedWith (t.text, 0.75f), 1.0f, 0.0f, false);
+            map.addColour (0.30, t.b.interpolatedWith (t.panel, 0.55f));
+            map.addColour (0.58, t.b);
+            map.addColour (0.84, t.a);
+            for (int i = 0; i < 256; ++i)
+                colourMap[(size_t) i] = map.getColourAtPosition ((double) i / 255.0);
+        }
+
+        // The newest row is always `top`; older rows follow, wrapping round.
+        top = (top + rows - 1) % rows;
+        juce::Image::BitmapData row (image, 0, top, width, 1, juce::Image::BitmapData::writeOnly);
+
+        for (int x = 0; x < width; ++x)
+        {
+            const float pos = (float) x * (float) (n - 1) / (float) (width - 1);
+            const int i = juce::jmin (n - 2, (int) pos);
+            const float db = rowMax[i] + (rowMax[i + 1] - rowMax[i]) * (pos - (float) i);
+
+            // stretch the useful part of the range so quiet and loud separate clearly
+            float v = juce::jlimit (0.0f, 1.0f, (1.0f + db / ui.rangeDb - 0.28f) / 0.52f);
+            v = v * v * (3.0f - 2.0f * v);
+            row.setPixelColour (x, 0, colourMap[(size_t) juce::roundToInt (v * 255.0f)]);
+        }
+        std::fill (std::begin (rowMax), std::end (rowMax), SpectrumEngine::floorDb);
+    }
+
+    Ui& ui;
+    juce::Image image;
+    std::array<juce::Colour, 256> colourMap;
+    float rowMax[SpectrumEngine::numPoints] = {};
+    float rowTime = 0.0f;
+    int top = 0;
+};
+
+//==============================================================================
+/** A pair of classic needle VU meters. 0 VU is a sine at the reference level
+    (-18 dBFS by default); the scale and the ~300 ms needle follow the analogue
+    standard, so it reads perceived level, not peaks. */
+class VuView final : public juce::Component,
+                     public juce::TooltipClient
+{
+public:
+    VuView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)   { setOpaque (true); }
+
+    juce::String getTooltip() override         { return ui.tooltips ? help::panel (pVu) : ""; }
+
+    float referenceDb = -18.0f;
+
+    void invalidate()                           { face = {}; repaint(); }
+    void resized() override                     { face = {}; }
+
+    void refresh (float dt)
+    {
+        const float coef = 1.0f - std::exp (-dt / 0.03f);
+        bool moved = false;
+
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            // a sine's RMS sits 3 dB under its peak, and the reference is a sine level
+            const float target = juce::jlimit (-40.0f, 6.0f, meter.vuDb[ch].load (std::memory_order_relaxed) + 3.01f - referenceDb);
+            needle[ch] += (target - needle[ch]) * coef;
+            moved = moved || std::abs (fraction (needle[ch]) - fraction (shown[ch])) > 0.002f;
+        }
+
+        if (moved)
+        {
+            shown[0] = needle[0];
+            shown[1] = needle[1];
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        if (face.isNull() || ! juce::approximatelyEqual (scale, faceScale))
+            renderFace (scale);
+
+        g.drawImage (face, getLocalBounds().toFloat());
+
+        const auto& t = ui.theme;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const auto d = dial (ch);
+            const auto geo = geometry (d);
+
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (d.reduced (1.0f).toNearestInt());
+
+            const float angle = angleFor (shown[ch]);
+            const auto tip = geo.point (angle, geo.radius * 0.95f);
+            g.setColour (shown[ch] > 0.0f ? t.hot : t.text);
+            g.drawLine ({ geo.pivot, tip }, 1.8f);
+            g.setColour (t.text);
+            g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (geo.pivot));
+        }
+    }
+
+private:
+    struct Geometry
+    {
+        juce::Point<float> pivot;
+        float radius = 10.0f;
+        juce::Point<float> point (float angle, float r) const   { return { pivot.x + r * std::sin (angle), pivot.y - r * std::cos (angle) }; }
+    };
+
+    static constexpr float sweep = 0.82f;   // radians either side of straight up
+
+    /** Needle position 0..1. Linear in voltage, as on a real VU scale. */
+    static float fraction (float vu) noexcept
+    {
+        const float lo = 0.1f, hi = 1.41254f;   // -20 VU and +3 VU as voltage ratios
+        return juce::jlimit (-0.04f, 1.03f, (std::pow (10.0f, vu / 20.0f) - lo) / (hi - lo));
+    }
+
+    static float angleFor (float vu) noexcept   { return -sweep + 2.0f * sweep * fraction (vu); }
+
+    juce::Rectangle<float> dial (int channel) const
+    {
+        auto area = getLocalBounds().toFloat().reduced (4.0f).reduced (8.0f).withTrimmedTop (18.0f);
+        if (area.getWidth() >= area.getHeight() * 1.3f)
+        {
+            const float w = (area.getWidth() - 8.0f) * 0.5f;
+            return area.withWidth (w).translated (channel == 0 ? 0.0f : w + 8.0f, 0.0f);
+        }
+        const float h = (area.getHeight() - 8.0f) * 0.5f;
+        return area.withHeight (h).translated (0.0f, channel == 0 ? 0.0f : h + 8.0f);
+    }
+
+    static Geometry geometry (juce::Rectangle<float> d)
+    {
+        Geometry geo;
+        geo.radius = juce::jmax (20.0f, juce::jmin (d.getWidth() * 0.44f / std::sin (sweep), d.getHeight() - 44.0f));
+        geo.pivot = { d.getCentreX(), d.getY() + 30.0f + geo.radius };
+        return geo;
+    }
+
+    void renderFace (float scale)
+    {
+        faceScale = scale;
+        face = juce::Image (juce::Image::RGB, juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)),
+                            juce::jmax (1, juce::roundToInt ((float) getHeight() * scale)), false);
+        juce::Graphics g (face);
+        g.addTransform (juce::AffineTransform::scale (scale));
+
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "VU");
+        drawCornerNote (g, panel, t, "0 VU = " + juce::String (juce::roundToInt (referenceDb)) + " DBFS");
+
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const auto d = dial (ch);
+            const auto geo = geometry (d);
+            if (d.getWidth() < 40.0f || d.getHeight() < 40.0f)
+                continue;
+
+            g.setColour (t.bg.withAlpha (0.55f));
+            g.fillRoundedRectangle (d, 6.0f);
+            g.setColour (t.line.withAlpha (0.8f));
+            g.drawRoundedRectangle (d.reduced (0.5f), 6.0f, 1.0f);
+
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (d.reduced (1.0f).toNearestInt());
+
+            const float arc = geo.radius * 0.84f;
+            juce::Path normal, over;
+            normal.addCentredArc (geo.pivot.x, geo.pivot.y, arc, arc, 0.0f, angleFor (-20.0f), angleFor (0.0f), true);
+            over.addCentredArc (geo.pivot.x, geo.pivot.y, arc, arc, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
+            g.setColour (t.dim);
+            g.strokePath (normal, juce::PathStrokeType (1.5f));
+            g.setColour (t.hot);
+            g.strokePath (over, juce::PathStrokeType (3.5f));
+
+            const bool roomy = geo.radius > 105.0f;
+            g.setFont (uiFont (roomy ? 10.0f : 9.0f));
+            for (auto [vu, text, always] : { std::tuple<float, const char*, bool> { -20.0f, "20", true }, { -10.0f, "10", true },
+                                             { -7.0f, "7", false }, { -5.0f, "5", true }, { -3.0f, "3", true }, { -2.0f, "2", false },
+                                             { -1.0f, "1", false }, { 0.0f, "0", true }, { 1.0f, "1", false }, { 2.0f, "2", false },
+                                             { 3.0f, "3", true } })
+            {
+                const float angle = angleFor (vu);
+                g.setColour (vu > 0.0f ? t.hot : t.dim);
+                g.drawLine ({ geo.point (angle, arc), geo.point (angle, geo.radius * (always ? 0.93f : 0.90f)) }, always ? 1.4f : 1.0f);
+                if (always || roomy)
+                    g.drawText (text, juce::Rectangle<float> (22.0f, 12.0f).withCentre (geo.point (angle, geo.radius * 1.02f)),
+                                juce::Justification::centred, false);
+            }
+
+            g.setColour (t.dim);
+            g.setFont (capsFont (10.0f));
+            g.drawText ("VU", juce::Rectangle<float> (40.0f, 12.0f).withCentre (geo.point (0.0f, geo.radius * 0.52f)), juce::Justification::centred, false);
+            g.drawText (ch == 0 ? "L" : "R", d.reduced (9.0f, 7.0f).removeFromBottom (12.0f), juce::Justification::centredLeft, false);
+        }
+    }
+
+    Ui& ui;
+    LoudnessMeter& meter;
+    juce::Image face;
+    float faceScale = 0.0f;
+    float needle[2] = { -40.0f, -40.0f }, shown[2] = { -40.0f, -40.0f };
+};
+
+//==============================================================================
+/** The row of mastering numbers along the bottom. */
+class StatsView final : public juce::Component,
+                        public juce::TooltipClient
+{
+public:
+    StatsView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)
+    {
+        setOpaque (true);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    /** A plain-text summary of the measurement since the last reset. */
+    juce::String report() const
+    {
+        auto value = [] (float v, float floorValue, const char* unit)
+        {
+            return v <= floorValue ? juce::String ("--") : juce::String (v, 1) + " " + unit;
+        };
+        const float i  = meter.integrated.load(), tp = meter.truePeakMax.load();
+        const float corr = meter.correlation.load();
+
+        juce::String r;
+        r << "FrequenSee loudness report - " << juce::Time::getCurrentTime().toString (true, true, false) << "\n\n"
+          << "Integrated       " << value (i, -70.0f, "LUFS") << "\n"
+          << "Target           " << juce::String (ui.targetLufs, 1) << " LUFS";
+        if (i > -70.0f)
+            r << "  (" << (i - ui.targetLufs >= 0.0f ? "+" : "") << juce::String (i - ui.targetLufs, 1) << " LU)";
+        r << "\n"
+          << "Loudness range   " << (i > -70.0f ? juce::String (meter.range.load(), 1) + " LU" : juce::String ("--")) << "\n"
+          << "True peak max    " << value (tp, -100.0f, "dBTP") << "\n"
+          << "Overs -1 dBTP    " << (int) meter.overs.load() << "\n"
+          << "PLR              " << (i > -70.0f && tp > -100.0f ? juce::String (tp - i, 1) + " dB" : juce::String ("--")) << "\n"
+          << "Momentary max    " << value (meter.momentaryMax.load(), -70.0f, "LUFS") << "\n"
+          << "Short-term max   " << value (meter.shortTermMax.load(), -70.0f, "LUFS") << "\n"
+          << "Correlation      " << (corr >= 0.0f ? "+" : "") << juce::String (corr, 2) << "\n"
+          << "Width            " << juce::roundToInt (meter.width.load() * 100.0f) << "%\n";
+        return r;
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! contains (e.getPosition()))
+            return;
+
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        menu.addItem (1, "Copy loudness report");
+        menu.addItem (2, "Reset measurement");
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                            [safe = juce::Component::SafePointer<StatsView> (this)] (int result)
+                            {
+                                if (safe == nullptr)
+                                    return;
+                                if (result == 1)
+                                    juce::SystemClipboard::copyTextToClipboard (safe->report());
+                                else if (result == 2 && safe->onReset)
+                                    safe->onReset();
+                            });
+    }
+
+    std::function<void()> onReset;
+
+    juce::String getTooltip() override
+    {
+        return ui.tooltips ? tooltipAt (getMouseXYRelative()) : juce::String();
+    }
+
+    /** The explanation of the readout at a point, plus how to get the report. */
+    juce::String tooltipAt (juce::Point<int> p) const
+    {
+        const int index = tileAt (p);
+        if (index < 0)
+            return {};
+        return juce::String (help::readout (index)) + "\n\nClick for the loudness report.";
+    }
+
+    void resized() override
+    {
+        // Pick the grid whose tiles come closest to a comfortable 2:1, so the
+        // readouts work as a strip, a sidebar or a block.
+        const auto panel = getLocalBounds().toFloat().reduced (4.0f);   // as drawPanel
+        int columns = numTiles;
+        float best = 1.0e9f;
+        for (int c : { 1, 2, 3, 5, 9 })   // counts that leave no ragged last row
+        {
+            const int r = (numTiles + c - 1) / c;
+            const float tw = panel.getWidth() / (float) c, th = panel.getHeight() / (float) r;
+            if (tw < 84.0f || th < 44.0f)
+                continue;
+            const float score = std::abs (std::log (tw / th / 2.0f));
+            if (score < best) { best = score; columns = c; }
+        }
+
+        gridArea = panel;
+        gridColumns = columns;
+        tileWidth = panel.getWidth() / (float) columns;
+        tileHeight = panel.getHeight() / (float) ((numTiles + columns - 1) / columns);
+    }
+
+    int tileAt (juce::Point<int> p) const
+    {
+        if (tileWidth <= 0.0f || tileHeight <= 0.0f || ! gridArea.contains (p.toFloat()))
+            return -1;
+        const int column = (int) ((p.x - gridArea.getX()) / tileWidth);
+        const int row = (int) ((p.y - gridArea.getY()) / tileHeight);
+        const int index = row * gridColumns + column;
+        return index < numTiles ? index : -1;
+    }
 
     /** Rebuilds the readouts and repaints only if any text or colour changed. */
     void refresh (bool force = false)
@@ -978,8 +1936,11 @@ public:
         const bool hasI = i > -70.0f, hasTp = tp > -100.0f;
 
         std::array<Tile, numTiles> next;
-        next[0] = { "MOMENTARY",  formatLevel (m, -70.0f), "LUFS", t.text };
-        next[1] = { "SHORT TERM", formatLevel (s, -70.0f), "LUFS", t.text };
+        const float mMax = meter.momentaryMax.load (std::memory_order_relaxed);
+        const float sMax = meter.shortTermMax.load (std::memory_order_relaxed);
+        const auto overs = meter.overs.load (std::memory_order_relaxed);
+        next[0] = { "MOMENTARY",  formatLevel (m, -70.0f), mMax > -70.0f ? "max " + juce::String (mMax, 1) : juce::String ("LUFS"), t.text };
+        next[1] = { "SHORT TERM", formatLevel (s, -70.0f), sMax > -70.0f ? "max " + juce::String (sMax, 1) : juce::String ("LUFS"), t.text };
 
         juce::String delta = "LUFS";
         if (hasI)
@@ -989,7 +1950,9 @@ public:
         }
         next[2] = { "INTEGRATED", formatLevel (i, -70.0f), delta, t.a };
         next[3] = { "RANGE",      hasI ? juce::String (meter.range.load (std::memory_order_relaxed), 1) : juce::String ("--"), "LU", t.text };
-        next[4] = { "TRUE PEAK",  formatLevel (tp, -100.0f), "dBTP", tp > -0.05f ? t.hot : (tp > -1.0f ? t.warn : t.text) };
+        next[4] = { "TRUE PEAK",  formatLevel (tp, -100.0f),
+                    overs == 0 ? juce::String ("dBTP") : juce::String ((int) overs) + (overs == 1 ? " over -1 dBTP" : " overs -1 dBTP"),
+                    tp > -0.05f ? t.hot : (tp > -1.0f ? t.warn : t.text) };
         next[5] = { "PLR",        hasI && hasTp ? juce::String (tp - i, 1) : juce::String ("--"), "dB", t.text };
         next[6] = { "PSR",        s > -70.0f && ps > -100.0f ? juce::String (ps - s, 1) : juce::String ("--"), "dB", t.text };
         next[7] = { "CORRELATION", (corr >= 0.0f ? "+" : "") + juce::String (corr, 2), corr < 0.0f ? "out of phase" : "mono safe",
@@ -1011,31 +1974,45 @@ public:
     {
         const auto& t = ui.theme;
         const auto panel = drawPanel (g, getLocalBounds(), t);
-        const float w = panel.getWidth() / (float) numTiles;
+
+        juce::ignoreUnused (panel);
+        const int columns = gridColumns;
+        const float w = tileWidth, h = tileHeight;
         const bool compact = w < 112.0f;
         const float pad = compact ? 9.0f : 14.0f;
+        const float valueSize = juce::jlimit (17.0f, 40.0f, juce::jmin (h * 0.34f, w * 0.2f));
         static const char* shortLabels[numTiles] = { "MOMENT", "SHORT", "INTEGR", "RANGE", "TRUE PK", "PLR", "PSR", "CORREL", "WIDTH" };
 
         for (int i = 0; i < numTiles; ++i)
         {
-            auto cell = juce::Rectangle<float> (panel.getX() + w * (float) i, panel.getY(), w, panel.getHeight()).reduced (pad, 9.0f);
+            const int column = i % columns, row = i / columns;
+            const auto tile = juce::Rectangle<float> (panel.getX() + w * (float) column, panel.getY() + h * (float) row, w, h);
+            auto cell = tile.reduced (pad, juce::jmin (9.0f, h * 0.13f));
 
-            if (i > 0)
-            {
-                g.setColour (t.line.withAlpha (0.6f));
-                g.fillRect (cell.getX() - pad, panel.getY() + 14.0f, 1.0f, panel.getHeight() - 28.0f);
-            }
+            g.setColour (t.line.withAlpha (0.6f));
+            if (column > 0)
+                g.fillRect (tile.getX(), tile.getY() + 12.0f, 1.0f, tile.getHeight() - 24.0f);
+            if (row > 0 && column == 0)
+                g.fillRect (panel.getX() + 12.0f, tile.getY(), panel.getWidth() - 24.0f, 1.0f);
+
+            // keep label, value and unit together in the middle of tall tiles
+            const float content = 12.0f + valueSize * 1.25f + (h >= 56.0f ? 12.0f : 0.0f);
+            if (cell.getHeight() > content)
+                cell = cell.withSizeKeepingCentre (cell.getWidth(), content);
 
             g.setColour (t.dim);
             g.setFont (capsFont (compact ? 9.0f : 10.0f));
             g.drawText (w < 96.0f ? juce::String (shortLabels[i]) : tiles[(size_t) i].label,
                         cell.removeFromTop (12.0f), juce::Justification::centredLeft, false);
 
-            g.setFont (uiFont (10.0f));
-            g.drawText (tiles[(size_t) i].sub, cell.removeFromBottom (12.0f), juce::Justification::centredLeft, true);
+            if (h >= 56.0f)
+            {
+                g.setFont (uiFont (10.0f));
+                g.drawText (tiles[(size_t) i].sub, cell.removeFromBottom (12.0f), juce::Justification::centredLeft, true);
+            }
 
             g.setColour (tiles[(size_t) i].colour);
-            g.setFont (uiFont (compact ? 19.0f : 23.0f));
+            g.setFont (uiFont (valueSize));
             g.drawText (tiles[(size_t) i].value, cell, juce::Justification::centredLeft, false);
         }
     }
@@ -1054,6 +2031,11 @@ private:
     Ui& ui;
     LoudnessMeter& meter;
     std::array<Tile, numTiles> tiles;
+
+    // where the tiles were last drawn, for tooltips
+    juce::Rectangle<float> gridArea;
+    float tileWidth = 0.0f, tileHeight = 0.0f;
+    int gridColumns = numTiles;
 };
 
 } // namespace af
