@@ -94,6 +94,40 @@ void runMeterChecks()
     }
 }
 
+void runLowEndChecks()
+{
+    // 60 Hz bass plus a mono 2 kHz tone; only the bass's stereo image changes.
+    auto run = [] (double rightPhase, const char* name, int expected)
+    {
+        af::SpectrumEngine engine;
+        af::AnalysisFifo fifo;
+        float l[800], r[800];
+        int64_t n = 0;
+        for (int frame = 0; frame < 240; ++frame)   // 4 s at 60 fps
+        {
+            for (int i = 0; i < 800; ++i, ++n)
+            {
+                const double t = (double) n / fs;
+                const double hi = 0.1 * std::sin (twoPi * 2000.0 * t);
+                l[i] = (float) (0.5 * std::sin (twoPi * 60.0 * t) + hi);
+                r[i] = (float) (0.5 * std::sin (twoPi * 60.0 * t + rightPhase) + hi);
+            }
+            fifo.push (l, r, 800);
+            engine.update (fifo, fs, 1.0f / 60.0f);
+        }
+        const auto verdict = af::LowEnd::from (engine);
+        std::printf ("%s  low end, %-30s corr %+.2f side %.2f -> %s\n", verdict.state == expected ? "ok  " : "FAIL", name,
+                     engine.lowCorrelation, engine.lowSide,
+                     verdict.state == af::LowEnd::mono ? "mono" : (verdict.state == af::LowEnd::wide ? "wide" : "out of phase"));
+        if (verdict.state != expected)
+            ++failures;
+    };
+
+    run (0.0,          "mono bass",               af::LowEnd::mono);
+    run (twoPi / 4.0,  "bass 90 degrees apart",   af::LowEnd::wide);
+    run (twoPi / 2.0,  "bass inverted on right",  af::LowEnd::outOfPhase);
+}
+
 /** A busy, deliberately "mix-like" test signal for the snapshot. */
 struct TestMix
 {
@@ -356,6 +390,7 @@ int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI gui;
     runMeterChecks();
+    runLowEndChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

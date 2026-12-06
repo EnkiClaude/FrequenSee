@@ -688,6 +688,17 @@ public:
         const auto panel = drawPanel (g, getLocalBounds(), t);
         drawTitle (g, panel, t, "STEREO FIELD");
 
+        // low-end verdict in the title row, so a wide bass is noticed at a glance
+        const auto low = LowEnd::from (ui.engine);
+        if (low.present)
+        {
+            const auto hz = juce::String (juce::roundToInt (ui.engine.getLowEndFrequency()));
+            g.setFont (capsFont());
+            g.setColour (low.state == LowEnd::mono ? t.dim : (low.state == LowEnd::outOfPhase ? t.hot : t.warn));
+            g.drawText (low.state == LowEnd::mono ? "LOWS MONO <" + hz : (low.state == LowEnd::outOfPhase ? "LOWS OUT OF PHASE <" + hz : "LOWS WIDE <" + hz),
+                        panel.reduced (12.0f, 9.0f).withTrimmedRight (22.0f).removeFromTop (12.0f), juce::Justification::centredRight, false);
+        }
+
         auto area = panel.reduced (8.0f).withTrimmedTop (16.0f);
         const auto corrArea = area.removeFromBottom (36.0f);
 
@@ -1825,6 +1836,8 @@ public:
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
 
+    LowEnd lowEnd() const                       { return LowEnd::from (ui.engine); }
+
     /** A plain-text summary of the measurement since the last reset. */
     juce::String report() const
     {
@@ -1850,6 +1863,12 @@ public:
           << "Short-term max   " << value (meter.shortTermMax.load(), -70.0f, "LUFS") << "\n"
           << "Correlation      " << (corr >= 0.0f ? "+" : "") << juce::String (corr, 2) << "\n"
           << "Width            " << juce::roundToInt (meter.width.load() * 100.0f) << "%\n";
+        const auto low = lowEnd();
+        r << "Low end (<" << juce::roundToInt (ui.engine.getLowEndFrequency()) << " Hz) "
+          << (! low.present ? juce::String ("--")
+                            : (low.correlation >= 0.0f ? "+" : "") + juce::String (low.correlation, 2)
+                              + (low.state == LowEnd::mono ? " mono" : (low.state == LowEnd::outOfPhase ? " out of phase" : " wide")))
+          << "\n";
         return r;
     }
 
@@ -1897,7 +1916,7 @@ public:
         const auto panel = getLocalBounds().toFloat().reduced (4.0f);   // as drawPanel
         int columns = numTiles;
         float best = 1.0e9f;
-        for (int c : { 1, 2, 3, 5, 9 })   // counts that leave no ragged last row
+        for (int c : { 1, 2, 5, 10 })   // counts that leave no ragged last row
         {
             const int r = (numTiles + c - 1) / c;
             const float tw = panel.getWidth() / (float) c, th = panel.getHeight() / (float) r;
@@ -1963,6 +1982,14 @@ public:
                                                            : juce::String (juce::roundToInt (std::abs (bal) * 100.0f)) + (bal < 0.0f ? "% left" : "% right");
         next[8] = { "WIDTH", juce::String (juce::roundToInt (meter.width.load (std::memory_order_relaxed) * 100.0f)) + "%", balText, t.text };
 
+        const auto low = lowEnd();
+        const auto lowHz = juce::String (juce::roundToInt (ui.engine.getLowEndFrequency())) + " Hz";
+        next[9] = { "LOW END",
+                    low.present ? (low.correlation >= 0.0f ? "+" : "") + juce::String (low.correlation, 2) : juce::String ("--"),
+                    ! low.present ? "below " + lowHz : (low.state == LowEnd::mono ? "mono below " + lowHz
+                                                     : (low.state == LowEnd::outOfPhase ? "out of phase below " + lowHz : "wide below " + lowHz)),
+                    ! low.present || low.state == LowEnd::mono ? t.text : (low.state == LowEnd::outOfPhase ? t.hot : t.warn) };
+
         if (force || next != tiles)
         {
             tiles = next;
@@ -1981,7 +2008,7 @@ public:
         const bool compact = w < 112.0f;
         const float pad = compact ? 9.0f : 14.0f;
         const float valueSize = juce::jlimit (17.0f, 40.0f, juce::jmin (h * 0.34f, w * 0.2f));
-        static const char* shortLabels[numTiles] = { "MOMENT", "SHORT", "INTEGR", "RANGE", "TRUE PK", "PLR", "PSR", "CORREL", "WIDTH" };
+        static const char* shortLabels[numTiles] = { "MOMENT", "SHORT", "INTEGR", "RANGE", "TRUE PK", "PLR", "PSR", "CORREL", "WIDTH", "LOWS" };
 
         for (int i = 0; i < numTiles; ++i)
         {
@@ -2026,7 +2053,7 @@ private:
         bool operator!= (const Tile& o) const   { return ! (*this == o); }
     };
 
-    static constexpr int numTiles = 9;
+    static constexpr int numTiles = 10;
 
     Ui& ui;
     LoudnessMeter& meter;

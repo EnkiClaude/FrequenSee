@@ -86,6 +86,17 @@ public:
     void setTilt (float dbPerOctave) noexcept      { tilt = dbPerOctave; }
     void setPeakHold (bool on) noexcept            { peakHold = on; }
 
+    /** Upper edge of the low-end mono check. */
+    void setLowEndFrequency (float hz) noexcept
+    {
+        if (! juce::exactlyEqual (hz, lowEndHz))
+        {
+            lowEndHz = hz;
+            mappedRate = 0.0;   // rebuild the bin ranges
+        }
+    }
+    float getLowEndFrequency() const noexcept      { return lowEndHz; }
+
     bool hasSecondCurve() const noexcept           { return mode != stereo; }
     Mode getMode() const noexcept                  { return mode; }
 
@@ -146,6 +157,7 @@ public:
             std::fill (std::begin (bandInL), std::end (bandInL), 0.0f);
             std::fill (std::begin (bandInR), std::end (bandInR), 0.0f);
             std::fill (std::begin (bandInC), std::end (bandInC), 0.0f);
+            lowInL = lowInR = lowInC = 0.0f;
         }
 
         applyBallistics (dt);
@@ -198,6 +210,8 @@ public:
         std::fill (std::begin (bandLevel), std::end (bandLevel), 0.0f);
         std::fill (std::begin (bandPan), std::end (bandPan), 0.0f);
         std::fill (std::begin (bandCorr), std::end (bandCorr), 1.0f);
+        lowL = lowR = lowC = 0.0f;
+        lowCorrelation = 1.0f; lowSide = 0.0f; lowLevelDb = floorDb;
         settled = true;
     }
 
@@ -208,6 +222,11 @@ public:
     float bandLevel[numBands];   // 0..1
     float bandPan[numBands];     // -1 (left) .. +1 (right)
     float bandCorr[numBands];    // -1 .. +1
+
+    // Low-end mono check (below getLowEndFrequency())
+    float lowCorrelation = 1.0f; // -1 .. +1
+    float lowSide = 0.0f;        // share of the low end's energy in the side signal, 0 .. 1
+    float lowLevelDb = floorDb;  // level of the low end, dBFS
 
 private:
     void rebuildMapping (double sampleRate)
@@ -226,6 +245,9 @@ private:
             pointHi[i]  = juce::jlimit (1, (int) maxBin, (int) std::floor (f * half * binsPerHz));
             pointTilt[i] = std::log2 (f / 1000.0f);
         }
+
+        lowBinHi = juce::jlimit (1, (int) maxBin, (int) std::floor (lowEndHz * binsPerHz));
+        lowBinLo = juce::jlimit (1, lowBinHi, (int) std::ceil (20.0f * binsPerHz));
 
         const float bandLo = 30.0f, bandHi = 18000.0f;
         for (int b = 0; b < numBands; ++b)
@@ -349,6 +371,15 @@ private:
             bandInR[b] = r;
             bandInC[b] = c;
         }
+
+        // Low end: everything from 20 Hz up to the mono-check frequency.
+        lowInL = lowInR = lowInC = 0.0f;
+        for (int k = lowBinLo; k <= lowBinHi; ++k)
+        {
+            lowInL += pl[k];
+            lowInR += pr[k];
+            lowInC += cross[(size_t) k];
+        }
     }
 
     void binValues (int k, float& a, float& b) const noexcept
@@ -425,6 +456,20 @@ private:
             }
         }
 
+        // The low-end check averages over about half a second, so single
+        // kick drums do not make it flicker.
+        const float lowCoef = 1.0f - std::exp (-dt / 0.5f);
+        lowL += (lowInL - lowL) * lowCoef;
+        lowR += (lowInR - lowR) * lowCoef;
+        lowC += (lowInC - lowC) * lowCoef;
+        const float lowSum = lowL + lowR;
+        lowLevelDb = lowSum > 1.0e-12f ? 10.0f * std::log10 (lowSum * 0.5f) : floorDb;
+        if (lowSum > 1.0e-12f)
+        {
+            lowCorrelation = juce::jlimit (-1.0f, 1.0f, lowC / std::sqrt (lowL * lowR + 1.0e-24f));
+            lowSide = juce::jlimit (0.0f, 1.0f, (lowSum - 2.0f * lowC) / (2.0f * lowSum));
+        }
+
         settled = ! active;
     }
 
@@ -456,6 +501,9 @@ private:
     float peakTimer[numPoints];
     float bandInL[numBands] = {}, bandInR[numBands] = {}, bandInC[numBands] = {};
     float bandL[numBands], bandR[numBands], bandC[numBands];
+    float lowInL = 0.0f, lowInR = 0.0f, lowInC = 0.0f, lowL = 0.0f, lowR = 0.0f, lowC = 0.0f;
+    float lowEndHz = 120.0f;
+    int lowBinLo = 1, lowBinHi = 1;
 
     float idleTime = 1.0f;
     bool settled = true;

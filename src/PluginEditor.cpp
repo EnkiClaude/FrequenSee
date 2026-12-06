@@ -825,6 +825,7 @@ void Workspace::applySettings()
     e.setSmoothingPoints (std::array<int, 3> { 0, 2, 4 }[(size_t) get (sSmooth)]);
     e.setTilt (std::array<float, 3> { 0.0f, 3.0f, 4.5f }[(size_t) get (sTilt)]);
     e.setPeakHold (get (sPeakHold) != 0);
+    e.setLowEndFrequency (std::array<float, 4> { 80.0f, 120.0f, 150.0f, 200.0f }[(size_t) get (sLowFreq)]);
 
     spectrum.showPeaks = get (sPeakHold) != 0;
     spectrum.midSideLegend = get (sChannels) == SpectrumEngine::midSide;

@@ -67,6 +67,9 @@ inline const char* readout (int index)
         "0 parts of the mix cancel when played in mono (phones, clubs, mono speakers).",
         "Width: how much of the energy is in the side (L minus R) signal. 0% is mono; 30-50% is very "
         "wide. Below it: whether the mix leans left or right.",
+        "Low end: correlation of everything below the mono-check frequency (120 Hz by default). Bass "
+        "and kick should usually be mono: +0.9 or more is fine, lower means wide or phasey lows that "
+        "lose power on club systems, mono speakers and vinyl.",
     };
     return tips[index];
 }
@@ -95,6 +98,7 @@ inline const char* setting (const char* id)
         { "wavecolour",   "Colour the waveform by frequency content, or with the theme colours." },
         { "scopetime",    "How much time the oscilloscope shows across its width." },
         { "vuref",        "The digital level that reads 0 VU. -18 dBFS is the common studio standard." },
+        { "lowfreq",      "Upper edge of the low-end mono check. 120 Hz suits most music; use 80 Hz for wide sub-heavy styles, 150-200 Hz for club and vinyl masters." },
         { "poptop",       "Keep popped-out panels above other windows, including your DAW." },
     };
     for (const auto& t : tips)
