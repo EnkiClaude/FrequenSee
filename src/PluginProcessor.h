@@ -93,6 +93,8 @@ public:
 
     /** Captured reference spectrum, saved with the project (message thread only). */
     std::vector<float> reference;
+    juce::String referenceName;
+    float referenceLufs = -120.0f;
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;

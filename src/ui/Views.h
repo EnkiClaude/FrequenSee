@@ -84,15 +84,29 @@ public:
             }
         }
 
-        if (hasReference())
+        if (ui.referenceStatus.isNotEmpty())
+        {
+            g.setFont (capsFont());
+            g.setColour (ui.referenceStatusIsError ? t.hot : t.a);
+            g.drawText (ui.referenceStatus.toUpperCase(), juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, plot.getWidth() - 16.0f, 12.0f),
+                        juce::Justification::centredLeft, true);
+        }
+        else if (hasReference())
         {
             g.setFont (capsFont());
             g.setColour (t.dim);
-            const auto label = juce::String ("REF")
-                             + (ui.referenceMatched ? "  MATCHED " + juce::String (ui.referenceOffset >= 0.0f ? "+" : "")
-                                                        + juce::String (ui.referenceOffset, 1) + " DB" : juce::String());
-            g.drawText (label, juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, 220.0f, 12.0f),
-                        juce::Justification::centredLeft, false);
+            auto name = ui.referenceName.isEmpty() ? juce::String() : ui.referenceName;
+            if (name.length() > 32)
+                name = name.substring (0, 30) + "..";
+            auto label = juce::String ("REF");
+            if (name.isNotEmpty())
+                label << "  " << name.toUpperCase();
+            if (ui.referenceLufs > -70.0f)
+                label << "  " << juce::String (ui.referenceLufs, 1) << " LUFS";
+            if (ui.referenceMatched)
+                label << "  MATCHED " << (ui.referenceOffset >= 0.0f ? "+" : "") << juce::String (ui.referenceOffset, 1) << " DB";
+            g.drawText (label, juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, plot.getWidth() - 16.0f, 12.0f),
+                        juce::Justification::centredLeft, true);
         }
 
         if (two)

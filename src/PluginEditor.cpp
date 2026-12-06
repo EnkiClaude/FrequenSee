@@ -561,6 +561,8 @@ namespace
 struct SharedReference
 {
     std::vector<float> db;
+    juce::String name;
+    float lufs = -120.0f;
     uint32_t version = 0;   // 0: never set
 };
 
@@ -590,6 +592,8 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     if (! processor.reference.empty() && shared.db.empty())
     {
         shared.db = processor.reference;
+        shared.name = processor.referenceName;
+        shared.lufs = processor.referenceLufs;
         ++shared.version;
     }
     syncReference();
@@ -616,12 +620,18 @@ bool Workspace::canCaptureReference() const
 void Workspace::captureReference()
 {
     std::vector<float> db ((size_t) SpectrumEngine::numPoints);
-    if (! ui.engine.averageSpectrum (db.data()))
-        return;
+    if (ui.engine.averageSpectrum (db.data()))
+        applyReference (std::move (db), "captured", processor.meter.integrated.load());
+}
 
+void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs)
+{
     auto& shared = sharedReference();
     shared.db = std::move (db);
+    shared.name = name;
+    shared.lufs = lufs;
     ++shared.version;
+    setReferenceStatus ({}, false);
     syncReference();
 }
 
@@ -629,8 +639,79 @@ void Workspace::clearReference()
 {
     auto& shared = sharedReference();
     shared.db.clear();
+    shared.name = {};
+    shared.lufs = -120.0f;
     ++shared.version;
     syncReference();
+}
+
+/** Analyses a reference file off the message thread, then hands the result back. */
+class Workspace::ReferenceLoader final : public juce::Thread
+{
+public:
+    ReferenceLoader (Workspace& w, const juce::File& f)
+        : juce::Thread ("FrequenSee reference"), owner (&w), file (f)   {}
+
+    void run() override
+    {
+        auto result = std::make_shared<ReferenceAnalysis> (analyseReferenceFile (file, [this] { return threadShouldExit(); }));
+        if (threadShouldExit())
+            return;
+
+        juce::MessageManager::callAsync ([weak = owner, result, name = file.getFileName()]
+        {
+            if (weak != nullptr)
+                weak->referenceLoaded (*result, name);
+        });
+    }
+
+private:
+    juce::WeakReference<Workspace> owner;
+    juce::File file;
+};
+
+void Workspace::loadReferenceFile (const juce::File& file)
+{
+    if (loader != nullptr)
+        loader->stopThread (4000);
+
+    setReferenceStatus ("analysing " + file.getFileName() + " ...", false);
+    loader = std::make_unique<ReferenceLoader> (*this, file);
+    loader->startThread (juce::Thread::Priority::low);
+}
+
+void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::String& name)
+{
+    if (loader != nullptr)
+    {
+        loader->stopThread (1000);   // already finished: this only joins it
+        loader.reset();
+    }
+
+    if (result.ok)
+        applyReference (result.db, name, result.lufs);
+    else
+        setReferenceStatus ("could not use " + name + ": " + result.error, true);
+}
+
+void Workspace::setReferenceStatus (const juce::String& text, bool isError)
+{
+    ui.referenceStatus = text;
+    ui.referenceStatusIsError = isError;
+    referenceStatusUntil = isError ? juce::Time::getMillisecondCounterHiRes() + 8000.0 : 0.0;
+    spectrum.repaint();
+}
+
+void Workspace::chooseReferenceFile()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a reference track", juce::File(),
+                                                   "*.wav;*.wave;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a;*.aac;*.caf");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [weak = juce::WeakReference<Workspace> (this)] (const juce::FileChooser& fc)
+                          {
+                              if (weak != nullptr && fc.getResult().existsAsFile())
+                                  weak->loadReferenceFile (fc.getResult());
+                          });
 }
 
 void Workspace::syncReference()
@@ -641,7 +722,11 @@ void Workspace::syncReference()
 
     seenReferenceVersion = shared.version;
     processor.reference = shared.db;
+    processor.referenceName = shared.name;
+    processor.referenceLufs = shared.lufs;
     ui.reference = shared.db;
+    ui.referenceName = shared.name;
+    ui.referenceLufs = shared.lufs;
     updateReferenceOffset();
     spectrum.repaint();
     if (editor != nullptr)
@@ -679,6 +764,7 @@ void Workspace::showReferenceMenu (juce::Component& target)
     menu.setLookAndFeel (&lookAndFeel);
     menu.addSectionHeader ("Reference spectrum");
     menu.addItem (1, ready ? "Capture this track's average" : "Capture (play a few seconds first)", ready);
+    menu.addItem (5, "Load reference file...");
     menu.addItem (2, "Clear reference", hasReference());
     menu.addSeparator();
     menu.addItem (3, "Match level to this track", true, processor.getSetting (sRefMatch) != 0);
@@ -692,6 +778,7 @@ void Workspace::showReferenceMenu (juce::Component& target)
                             if (result == 1) weak->captureReference();
                             if (result == 2) weak->clearReference();
                             if (result == 4) weak->ui.engine.resetAverage();
+                            if (result == 5) weak->chooseReferenceFile();
                             if (result == 3)
                             {
                                 weak->processor.setSetting (sRefMatch, weak->processor.getSetting (sRefMatch) != 0 ? 0 : 1);
@@ -703,6 +790,8 @@ void Workspace::showReferenceMenu (juce::Component& target)
 Workspace::~Workspace()
 {
     stopTimer();
+    if (loader != nullptr)
+        loader->stopThread (4000);
     if (&tooltipWindow->getLookAndFeel() == &lookAndFeel)
         tooltipWindow->setLookAndFeel (nullptr);   // it may outlive this workspace
     processor.editorOpen.store (false);
@@ -918,6 +1007,9 @@ void Workspace::advanceFrame (float dt)
         history.refresh();
         syncReference();   // picks up a capture made in another instance
 
+        if (referenceStatusUntil > 0.0 && juce::Time::getMillisecondCounterHiRes() > referenceStatusUntil)
+            setReferenceStatus ({}, false);
+
         const float before = ui.referenceOffset;
         updateReferenceOffset();
         if (std::abs (before - ui.referenceOffset) > 0.05f)
@@ -1104,6 +1196,58 @@ void FrequenSeeEditor::applyWindowOptions()
     if (juce::JUCEApplicationBase::isStandaloneApp())
         if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
             top->setAlwaysOnTop (processor.getSetting (af::sPopTop) != 0);
+}
+
+bool FrequenSeeEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    return files.size() == 1 && af::isReferenceFile (juce::File (files[0]));
+}
+
+void FrequenSeeEditor::fileDragEnter (const juce::StringArray&, int, int)
+{
+    dropHover = true;
+    repaint();
+}
+
+void FrequenSeeEditor::fileDragExit (const juce::StringArray&)
+{
+    dropHover = false;
+    repaint();
+}
+
+void FrequenSeeEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    dropHover = false;
+    repaint();
+    if (files.size() == 1)
+        workspace.loadReferenceFile (juce::File (files[0]));
+}
+
+void FrequenSeeEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropHover)
+        return;
+
+    const auto& t = ui.theme;
+    const auto area = getLocalBounds().withTrimmedTop (headerHeight).reduced (10).toFloat();
+    g.setColour (t.bg.withAlpha (0.82f));
+    g.fillRoundedRectangle (area, 10.0f);
+
+    juce::Path outline;
+    outline.addRoundedRectangle (area.reduced (1.0f), 10.0f);
+    juce::Path dashed;
+    const float dashes[] = { 8.0f, 6.0f };
+    juce::PathStrokeType (1.5f).createDashedStroke (dashed, outline, dashes, 2);
+    g.setColour (t.a);
+    g.fillPath (dashed);
+
+    g.setColour (t.text);
+    g.setFont (af::uiFont (18.0f));
+    g.drawText ("Drop to use as the reference", area.withTrimmedBottom (28.0f), juce::Justification::centred, false);
+    g.setColour (t.dim);
+    g.setFont (af::uiFont (12.5f));
+    g.drawText ("its average spectrum is shown as a dashed line in every FrequenSee",
+                area.withTrimmedTop (34.0f), juce::Justification::centred, false);
 }
 
 void FrequenSeeEditor::setSettingsVisible (bool show)

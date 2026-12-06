@@ -4,6 +4,7 @@
 //   FrequenSeeTests out.png [theme] [style] [channels] [settings] [width] [height] [field]
 //                                     also render the editor with a test mix
 #include "PluginEditor.h"
+#include "dsp/ReferenceAnalysis.h"
 
 namespace
 {
@@ -126,6 +127,57 @@ void runLowEndChecks()
     run (0.0,          "mono bass",               af::LowEnd::mono);
     run (twoPi / 4.0,  "bass 90 degrees apart",   af::LowEnd::wide);
     run (twoPi / 2.0,  "bass inverted on right",  af::LowEnd::outOfPhase);
+}
+
+/** Writes `seconds` of a stereo signal to a 24-bit WAV file. */
+template <typename Gen>
+bool writeWav (const juce::File& file, double seconds, Gen&& gen)
+{
+    file.deleteFile();
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+    juce::WavAudioFormat wav;
+    const auto options = juce::AudioFormatWriterOptions{}.withSampleRate (fs).withNumChannels (2).withBitsPerSample (24);
+    auto writer = wav.createWriterFor (stream, options);   // takes ownership of the stream on success
+    if (writer == nullptr)
+        return false;
+
+    juce::AudioBuffer<float> buffer (2, 4800);
+    int64_t n = 0;
+    for (int64_t done = 0; done < (int64_t) (seconds * fs); done += 4800)
+    {
+        for (int i = 0; i < 4800; ++i, ++n)
+            gen (n, buffer.getWritePointer (0)[i], buffer.getWritePointer (1)[i]);
+        writer->writeFromAudioSampleBuffer (buffer, 0, 4800);
+    }
+    return true;
+}
+
+void runReferenceFileChecks()
+{
+    const auto file = juce::File::createTempFile (".wav");
+    const double amp = std::pow (10.0, -23.0 / 20.0);
+    writeWav (file, 12.0, [amp] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)); });
+
+    const auto result = af::analyseReferenceFile (file);
+    file.deleteFile();
+    if (! result.ok)
+    {
+        std::printf ("FAIL  reference file: %s\n", result.error.toRawUTF8());
+        ++failures;
+        return;
+    }
+
+    int loudest = 0;
+    for (int i = 1; i < af::SpectrumEngine::numPoints; ++i)
+        if (result.db[(size_t) i] > result.db[(size_t) loudest])
+            loudest = i;
+
+    check ("reference file 997 Hz -23 dBFS: LUFS", result.lufs, -23.0, 0.2);
+    check ("reference file: loudest frequency (Hz)", af::SpectrumEngine::pointFrequency (loudest), 997.0, 40.0);
+    check ("reference file: length (s)", result.seconds, 12.0, 0.1);
+
+    const auto missing = af::analyseReferenceFile (juce::File::createTempFile (".wav"));
+    check ("reference file: unreadable file is refused", missing.ok ? 1.0 : 0.0, 0.0, 0.0);
 }
 
 /** A busy, deliberately "mix-like" test signal for the snapshot. */
@@ -303,6 +355,22 @@ bool renderSnapshot (const juce::StringArray& args)
             std::printf ("tooltip size: %d x %d\n", tip.getWidth(), tip.getHeight());
             tip.setLookAndFeel (nullptr);
         }
+        else if (scenario == 7)
+        {
+            // Load a darker version of the mix from a file as the reference.
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile ("Reference Mix.wav");
+            TestMix ref;
+            ref.bright = 0.25;
+            writeWav (file, 15.0, [&ref] (int64_t, float& l, float& r) { ref.next (l, r); l *= 1.4f; r *= 1.4f; });
+            const auto result = af::analyseReferenceFile (file);
+            std::printf ("reference file: %s, %.1f LUFS\n", result.ok ? "ok" : result.error.toRawUTF8(), result.lufs);
+            view->getWorkspace().applyReference (result.db, file.getFileName(), result.lufs);
+            file.deleteFile();
+        }
+        else if (scenario == 8)
+        {
+            view->fileDragEnter ({ "/tmp/song.wav" }, 100, 100);
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);
@@ -391,6 +459,7 @@ int main (int argc, char* argv[])
     juce::ScopedJuceInitialiser_GUI gui;
     runMeterChecks();
     runLowEndChecks();
+    runReferenceFileChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

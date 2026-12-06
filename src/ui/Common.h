@@ -122,6 +122,10 @@ struct Ui
     std::vector<float> reference;
     float referenceOffset = 0.0f;   // dB added when drawing it (level matching)
     bool  referenceMatched = false;
+    juce::String referenceName;     // file name, or "captured"
+    float referenceLufs = -120.0f;  // its integrated loudness, if known
+    juce::String referenceStatus;   // "analysing ..." or an error, shown in the spectrum
+    bool  referenceStatusIsError = false;
 };
 
 inline juce::Font uiFont (float height, bool bold = false)

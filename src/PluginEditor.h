@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "ui/Views.h"
+#include "dsp/ReferenceAnalysis.h"
 
 class FrequenSeeEditor;
 
@@ -177,6 +178,13 @@ public:
     bool canCaptureReference() const;
     void captureReference();
     void clearReference();
+
+    /** Analyses an audio file in the background and makes it the reference. */
+    void loadReferenceFile (const juce::File&);
+    void chooseReferenceFile();
+
+    /** Makes `db` the session's reference (from a capture or a file). */
+    void applyReference (std::vector<float> db, const juce::String& name, float lufs);
     bool hasReference() const                           { return ! ui.reference.empty(); }
     void showReferenceMenu (juce::Component& target);
 
@@ -193,10 +201,13 @@ public:
 
 private:
     class Window;
+    class ReferenceLoader;
 
     void timerCallback() override;
     void closePopout (int index);
     void syncReference();
+    void referenceLoaded (const ReferenceAnalysis&, const juce::String& name);
+    void setReferenceStatus (const juce::String&, bool isError);
     void updateReferenceOffset();
 
     FrequenSeeProcessor& processor;
@@ -217,6 +228,9 @@ private:
     double lastTime = 0.0;
     int frame = 0, slowDivider = 6, seenStateVersion = -1, spectrogramLook = -1;
     uint32_t seenReferenceVersion = 0;
+    std::unique_ptr<ReferenceLoader> loader;
+    std::unique_ptr<juce::FileChooser> chooser;
+    double referenceStatusUntil = 0.0;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (Workspace)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Workspace)
@@ -251,7 +265,8 @@ private:
 
 //==============================================================================
 /** The plugin window: header, settings and whichever panels are docked. */
-class FrequenSeeEditor final : public juce::AudioProcessorEditor
+class FrequenSeeEditor final : public juce::AudioProcessorEditor,
+                               public juce::FileDragAndDropTarget
 {
 public:
     FrequenSeeEditor (FrequenSeeProcessor&, af::Workspace&);
@@ -260,6 +275,13 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void parentHierarchyChanged() override;
+    void paintOverChildren (juce::Graphics&) override;
+
+    // Drop an audio file anywhere on the window to use it as the reference.
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
 
     void advanceFrame (float dt)                        { workspace.advanceFrame (dt); }
     void setSettingsVisible (bool);
@@ -272,6 +294,7 @@ public:
 private:
     void applyWindowOptions();
 
+    bool dropHover = false;
     FrequenSeeProcessor& processor;
     af::Workspace& workspace;
     af::Ui& ui;

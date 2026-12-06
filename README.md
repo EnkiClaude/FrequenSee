@@ -31,6 +31,7 @@ will cancel in mono?". Drag to orbit, double-click to reset.
 | PLR | Peak-to-loudness ratio (true peak minus integrated) |
 | PSR | Peak-to-short-term ratio: how squashed the last three seconds are |
 | Correlation / Width | Phase correlation, side-to-total energy and left / right balance |
+| Low end | Correlation below 120 Hz (80 / 150 / 200 Hz in Settings): mono, wide or out of phase. Also shown as a badge on the stereo field |
 
 Plus L / R true-peak bars and two minutes of loudness history against the target line.
 
@@ -59,9 +60,14 @@ peak, overs, PLR and maxima as text, ready to paste into notes or an email to a 
 
 **Reference spectrum** – compare your track's tonal balance against another one:
 
-1. Put FrequenSee on the reference track, play it for a while, then click **REF** in the top bar
-   and choose **Capture this track's average**. This captures the long-term average spectrum,
-   not a single moment.
+1. **Drop an audio file** (WAV, AIFF, FLAC, OGG, MP3, or M4A on macOS) anywhere on the FrequenSee
+   window, or choose **REF → Load reference file…**. It is analysed in the background with
+   the same measurements the plugin uses live, so it lines up exactly, and its integrated
+   loudness is shown next to the curve.
+
+   Or capture a track instead: put FrequenSee on the reference track, play it for a while,
+   then choose **REF → Capture this track's average**. This captures the long-term average
+   spectrum, not a single moment.
 2. Every FrequenSee in the session now shows it as a dashed line, for example the one on your
    master. Hovering the spectrum shows how many dB you are above or below it at that frequency.
 3. **Match level** (on by default) shifts the reference to your track's level, so a louder

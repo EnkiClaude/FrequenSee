@@ -142,7 +142,10 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
         juce::StringArray values;
         for (float v : reference)
             values.add (juce::String (v, 2));
-        xml.createNewChildElement ("Reference")->addTextElement (values.joinIntoString (" "));
+        auto* r = xml.createNewChildElement ("Reference");
+        r->setAttribute ("name", referenceName);
+        r->setAttribute ("lufs", (double) referenceLufs);
+        r->addTextElement (values.joinIntoString (" "));
     }
     copyXmlToBinary (xml, dest);
 }
@@ -164,8 +167,12 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
             layout = af::PanelLayout::fromXml (*saved);
 
         reference.clear();
+        referenceName = {};
+        referenceLufs = -120.0f;
         if (auto* saved = xml->getChildByName ("Reference"))
         {
+            referenceName = saved->getStringAttribute ("name");
+            referenceLufs = (float) saved->getDoubleAttribute ("lufs", -120.0);
             auto values = juce::StringArray::fromTokens (saved->getAllSubText(), " ", {});
             values.removeEmptyStrings();
             if (values.size() == af::SpectrumEngine::numPoints)
