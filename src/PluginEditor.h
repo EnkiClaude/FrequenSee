@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include "ui/Views.h"
 #include "dsp/ReferenceAnalysis.h"
+#include "LayoutPresets.h"
 
 class FrequenSeeEditor;
 
@@ -183,6 +184,13 @@ public:
     void loadReferenceFile (const juce::File&);
     void chooseReferenceFile();
 
+    /** The window arrangement and panel switches as they are now. */
+    LayoutPreset currentLayout (const juce::String& name) const;
+    void applyLayout (const LayoutPreset&);
+    void showLayoutMenu (juce::Component& target);
+    void saveLayoutAs();
+    UserLayouts userLayouts;
+
     /** Makes `db` the session's reference (from a capture or a file). */
     void applyReference (std::vector<float> db, const juce::String& name, float lufs);
     bool hasReference() const                           { return ! ui.reference.empty(); }
@@ -299,6 +307,7 @@ private:
     af::Workspace& workspace;
     af::Ui& ui;
 
+    af::HeaderButton layoutButton { ui, "LAYOUT", af::help::layoutButton };
     af::HeaderButton refButton { ui, "REF", af::help::refButton }, resetButton { ui, "RESET", af::help::resetButton },
                      freezeButton { ui, "FREEZE", af::help::freezeButton }, settingsButton { ui, "SETTINGS", af::help::settingsBtn };
     af::PanelToggles toggles;

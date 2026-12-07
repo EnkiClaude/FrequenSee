@@ -84,12 +84,21 @@ Settings → Appearance once you know your way around.
 
 ## Arranging the window
 
+**LAYOUT** in the top bar switches between ready-made arrangements: Default, Mixing (spectrum,
+spectrogram, stereo field, oscilloscope), Mastering (loudness first, readouts as a block, the
+waveform along the bottom), Minimal, Meters (VU, loudness history, readouts) and Everything.
+**Save current layout…** stores your own arrangement, with its panel switches, under a name;
+saved layouts are kept in your user folder and are available in every project.
+
+![Default, Mixing, Mastering, Minimal, Meters and Everything](docs/layouts-presets.png)
+
+
 - **Resize a panel:** drag the gap between two panels, sideways or up and down.
 - **Move a panel:** drag it by its top edge (a small grip appears) and drop it on the left,
   right, top or bottom half of another panel, or on the very top or bottom of the window to
   give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
 - **Show or hide a panel:** click its name in the top bar (SPEC, SGRAM, WAVE, SCOPE, FIELD,
-  HIST, VU, LEVELS, STATS); an underline marks the ones that are on. The same switches are
+  HIST, VU, PEAK, STATS); an underline marks the ones that are on. The same switches are
   in Settings → Panels, where **Reset layout** puts everything back.
 - **Pop a panel out:** hover its top edge and click the small window icon in its top-right
   corner. The panel moves into a floating window of its own that you can resize and put on

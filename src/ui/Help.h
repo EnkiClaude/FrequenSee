@@ -118,5 +118,6 @@ inline constexpr const char* resetButton  = "Restart the loudness measurement, m
 inline constexpr const char* freezeButton = "Freeze the displays to study them. Loudness keeps measuring.";
 inline constexpr const char* settingsBtn  = "All settings: appearance, analysis, meters, panels.";
 inline constexpr const char* resetLayout  = "Put every panel back where it started.";
+inline constexpr const char* layoutButton = "Layouts: switch between ready-made arrangements (mixing, mastering, minimal, meters) or save your own. Saved layouts are available in every project.";
 
 } // namespace af::help

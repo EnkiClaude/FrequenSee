@@ -152,6 +152,33 @@ bool writeWav (const juce::File& file, double seconds, Gen&& gen)
     return true;
 }
 
+void runLayoutPresetChecks()
+{
+    const auto& presets = af::builtInLayouts();
+    bool allValid = ! presets.empty();
+    for (const auto& p : presets)
+        allValid = allValid && p.layout.isValid();
+    check ("built-in layouts are all valid", allValid ? 1.0 : 0.0, 1.0, 0.0);
+
+    // save two layouts, replace one, delete one, and read the file back
+    const auto file = juce::File::createTempFile (".xml");
+    {
+        af::UserLayouts user (file);
+        auto a = presets[1]; a.name = "Club check";
+        auto b = presets[3]; b.name = "Tiny";
+        user.save (a);
+        user.save (b);
+        b.visible[(size_t) af::pVu] = true;
+        user.save (b);   // same name: replaces
+        user.remove ("Club check");
+    }
+    af::UserLayouts reread (file);
+    file.deleteFile();
+    const bool ok = reread.all().size() == 1 && reread.all()[0].name == "Tiny"
+                 && reread.all()[0].visible[(size_t) af::pVu] && reread.all()[0].layout.isValid();
+    check ("saved layouts: save, replace, delete, reload", ok ? 1.0 : 0.0, 1.0, 0.0);
+}
+
 void runReferenceFileChecks()
 {
     const auto file = juce::File::createTempFile (".wav");
@@ -371,6 +398,11 @@ bool renderSnapshot (const juce::StringArray& args)
         {
             view->fileDragEnter ({ "/tmp/song.wav" }, 100, 100);
         }
+        else if (scenario >= 10 && scenario < 10 + (int) af::builtInLayouts().size())
+        {
+            view->getWorkspace().applyLayout (af::builtInLayouts()[(size_t) (scenario - 10)]);
+            std::printf ("layout: %s\n", af::builtInLayouts()[(size_t) (scenario - 10)].name.toRawUTF8());
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);
@@ -460,6 +492,7 @@ int main (int argc, char* argv[])
     runMeterChecks();
     runLowEndChecks();
     runReferenceFileChecks();
+    runLayoutPresetChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

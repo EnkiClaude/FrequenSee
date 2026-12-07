@@ -514,7 +514,7 @@ const PanelInfo& panelInfo (int index)
         { "Spectrum", "SPEC",         sShowSpectrum,    680, 380, 320, 180 },
         { "Loudness history", "HIST", sShowHistory,     620, 240, 280, 130 },
         { "Stereo field", "FIELD",     sShowField,       440, 460, 240, 220 },
-        { "Levels", "LEVELS",           sShowLevels,      110, 380,  70, 160 },
+        { "Levels", "PEAK",           sShowLevels,      110, 380,  70, 160 },
         { "Readouts", "STATS",         sShowStats,       900, 120, 180,  70 },
         { "Waveform", "WAVE",         sShowWaveform,    720, 180, 260, 100 },
         { "Oscilloscope", "SCOPE",     sShowScope,       520, 300, 220, 140 },
@@ -757,6 +757,86 @@ void Workspace::updateReferenceOffset()
         ui.referenceOffset = (float) (10.0 * std::log10 (a / b));
 }
 
+LayoutPreset Workspace::currentLayout (const juce::String& name) const
+{
+    LayoutPreset preset { name, processor.layout, {} };
+    for (int i = 0; i < numPanels; ++i)
+        preset.visible[(size_t) i] = processor.getSetting (panelSetting (i)) != 0;
+    return preset;
+}
+
+void Workspace::applyLayout (const LayoutPreset& preset)
+{
+    processor.layout = preset.layout.isValid() ? preset.layout : PanelLayout::defaults();
+    for (int i = 0; i < numPanels; ++i)
+        processor.setSetting (panelSetting (i), preset.visible[(size_t) i] ? 1 : 0);
+    applySettings();   // docks any popped-out panel the layout switches off, and lays out the window
+}
+
+void Workspace::showLayoutMenu (juce::Component& target)
+{
+    const auto& builtIn = builtInLayouts();
+    userLayouts.load();   // pick up layouts saved from another instance
+    const auto& saved = userLayouts.all();
+
+    juce::PopupMenu menu, remove;
+    menu.setLookAndFeel (&lookAndFeel);
+    menu.addSectionHeader ("Layouts");
+    for (int i = 0; i < (int) builtIn.size(); ++i)
+        menu.addItem (100 + i, builtIn[(size_t) i].name);
+
+    if (! saved.empty())
+    {
+        menu.addSectionHeader ("Your layouts");
+        for (int i = 0; i < (int) saved.size(); ++i)
+        {
+            menu.addItem (200 + i, saved[(size_t) i].name);
+            remove.addItem (300 + i, saved[(size_t) i].name);
+        }
+    }
+
+    menu.addSeparator();
+    menu.addItem (1, "Save current layout...");
+    if (! saved.empty())
+        menu.addSubMenu ("Delete a saved layout", remove);
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target).withMinimumWidth (200),
+                        [weak = juce::WeakReference<Workspace> (this)] (int result)
+                        {
+                            if (weak == nullptr || result == 0)
+                                return;
+                            const auto& builtInList = builtInLayouts();
+                            const auto& user = weak->userLayouts.all();
+                            if (result == 1)
+                                weak->saveLayoutAs();
+                            else if (result >= 100 && result < 100 + (int) builtInList.size())
+                                weak->applyLayout (builtInList[(size_t) (result - 100)]);
+                            else if (result >= 200 && result < 200 + (int) user.size())
+                                weak->applyLayout (user[(size_t) (result - 200)]);
+                            else if (result >= 300 && result < 300 + (int) user.size())
+                                weak->userLayouts.remove (user[(size_t) (result - 300)].name);
+                        });
+}
+
+void Workspace::saveLayoutAs()
+{
+    auto* dialog = new juce::AlertWindow ("Save layout", "Saved layouts are available in every project.",
+                                          juce::MessageBoxIconType::NoIcon);
+    dialog->setLookAndFeel (&lookAndFeel);
+    dialog->addTextEditor ("name", "My layout " + juce::String ((int) userLayouts.all().size() + 1), "Name");
+    dialog->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [weak = juce::WeakReference<Workspace> (this), dialog] (int result)
+        {
+            const auto name = dialog->getTextEditorContents ("name").trim();
+            dialog->setLookAndFeel (nullptr);
+            if (weak != nullptr && result == 1 && name.isNotEmpty())
+                weak->userLayouts.save (weak->currentLayout (name));
+        }), true);
+}
+
 void Workspace::showReferenceMenu (juce::Component& target)
 {
     const bool ready = canCaptureReference();
@@ -931,6 +1011,15 @@ void Workspace::applySettings()
     lookAndFeel.setColour (juce::TooltipWindow::textColourId, t.text);
     lookAndFeel.setColour (juce::TooltipWindow::outlineColourId, t.line);
     lookAndFeel.accent = t.a;
+    lookAndFeel.setColour (juce::AlertWindow::backgroundColourId, t.panel);
+    lookAndFeel.setColour (juce::AlertWindow::textColourId, t.text);
+    lookAndFeel.setColour (juce::AlertWindow::outlineColourId, t.line);
+    lookAndFeel.setColour (juce::TextEditor::backgroundColourId, t.bg);
+    lookAndFeel.setColour (juce::TextEditor::textColourId, t.text);
+    lookAndFeel.setColour (juce::TextEditor::outlineColourId, t.line);
+    lookAndFeel.setColour (juce::TextEditor::focusedOutlineColourId, t.a);
+    lookAndFeel.setColour (juce::TextButton::buttonColourId, t.line);
+    lookAndFeel.setColour (juce::TextButton::textColourOffId, t.text);
     tooltipWindow->setLookAndFeel (&lookAndFeel);   // the most recently styled instance wins
     tooltipWindow->setMillisecondsBeforeTipAppears (650);
 
@@ -1117,7 +1206,7 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
+    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
         addAndMakeVisible (c);
     addChildComponent (settingsPanel);
 
@@ -1131,11 +1220,8 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     };
     settingsButton.onClick = [this] { setSettingsVisible (! settingsPanel.isVisible()); };
     settingsPanel.onChange = [this] { workspace.applySettings(); };
-    settingsPanel.onResetLayout = [this]
-    {
-        processor.layout = af::PanelLayout::defaults();
-        panelsChanged();
-    };
+    settingsPanel.onResetLayout = [this] { workspace.applyLayout (af::builtInLayouts().front()); };
+    layoutButton.onClick = [this] { workspace.showLayoutMenu (layoutButton); };
     overlay.onLayoutChanged = [this] { panelsChanged(); };
     overlay.onPopOut = [this] (int panel) { workspace.popOut (panel); };
     toggles.onToggle = [this] (int panel)
@@ -1285,6 +1371,7 @@ void FrequenSeeEditor::resized()
     freezeButton.setBounds (header.removeFromRight (64));
     resetButton.setBounds (header.removeFromRight (56));
     refButton.setBounds (header.removeFromRight (40));
+    layoutButton.setBounds (header.removeFromRight (62));
     refButton.setActive (workspace.hasReference());
     toggles.setBounds (header.withTrimmedLeft (150).withTrimmedRight (10));
 
