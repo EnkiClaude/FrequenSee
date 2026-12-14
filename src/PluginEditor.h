@@ -90,7 +90,8 @@ class LayoutOverlay final : public juce::Component,
                             public juce::TooltipClient
 {
 public:
-    LayoutOverlay (Ui& u, PanelLayout& l) : ui (u), layout (l)     {}
+    LayoutOverlay (Ui& u, PanelLayout& l, juce::CriticalSection& lockForLayout)
+        : ui (u), layout (l), lock (lockForLayout)   {}
 
     void update (Arrangement a, const std::array<bool, numPanels>& v, juce::Rectangle<int> layoutArea);
 
@@ -129,6 +130,7 @@ private:
 
     Ui& ui;
     PanelLayout& layout;
+    juce::CriticalSection& lock;
     Arrangement arrangement;
     std::array<bool, numPanels> visible {};
     juce::Rectangle<int> area;
@@ -214,6 +216,7 @@ private:
     void timerCallback() override;
     void closePopout (int index);
     void syncReference();
+    void adoptRestoredReference();
     void referenceLoaded (const ReferenceAnalysis&, const juce::String& name);
     void setReferenceStatus (const juce::String&, bool isError);
     void updateReferenceOffset();

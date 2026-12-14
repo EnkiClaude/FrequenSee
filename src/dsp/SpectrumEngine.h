@@ -21,6 +21,10 @@ public:
         fifo.finishedWrite (n1 + n2);
     }
 
+    /** Consumer side: throws away everything waiting, e.g. audio queued up
+        before the window opened. */
+    void discardAll() noexcept                      { fifo.finishedRead (fifo.getNumReady()); }
+
     int pull (float* l, float* r, int maxSamples) noexcept
     {
         int s1, n1, s2, n2;
@@ -165,8 +169,10 @@ public:
     }
 
     /** Long-term average spectrum (stereo sum, no tilt) since the last
-        resetAverage(), in dBFS per display point. False until a few seconds
-        of signal have gone through. */
+        resetAverage(), in dB per display point: power density, referred to
+        the bin width of a 4096-point FFT. False until a few seconds of signal
+        have gone through. Meant for broadband material such as music; a
+        single tone reads low, as its power is averaged across the point. */
     bool averageSpectrum (float* outDb) const noexcept
     {
         if (avgFrames < 60)
@@ -301,13 +307,18 @@ private:
             float a, b;
             if (pointHi[i] - pointLo[i] < 1)
             {
-                const int k = (int) pointBin[i];
-                const float t = pointBin[i] - (float) k;
-                binValues (k, a, b);
-                float a1, b1;
-                binValues (juce::jmin (k + 1, bins - 1), a1, b1);
-                a += (a1 - a) * t;
-                b += (b1 - b) * t;
+                // Narrower than a bin (the low end): fit a parabola through the
+                // nearest bin and its neighbours in dB. With a Hann window this
+                // puts a tone's peak where the tone really is, and at its level,
+                // instead of on whichever bin happens to be nearest.
+                const int k = juce::jlimit (2, bins - 2, juce::roundToInt (pointBin[i]));
+                const float t = juce::jlimit (-0.5f, 0.5f, pointBin[i] - (float) k);
+                float am, bm, a0, b0, ap, bp;
+                binValues (k - 1, am, bm);
+                binValues (k, a0, b0);
+                binValues (k + 1, ap, bp);
+                a = parabolic (am, a0, ap, t);
+                b = parabolic (bm, b0, bp, t);
             }
             else
             {
@@ -323,15 +334,23 @@ private:
             powA[i] = a;
             powB[i] = b;
 
-            // the long-term average always uses the stereo sum, whatever the display mode shows
+            // The long-term average always uses the stereo sum, whatever the
+            // display mode shows. It is the mean power of the bins under each
+            // point (not their maximum, which reads noise high, more so at
+            // high frequencies), scaled to the bin width of a 4096-point FFT,
+            // so pink noise slopes at -3 dB/oct and the result does not
+            // depend on the FFT size chosen.
             const int k = juce::jlimit (1, bins - 1, (int) pointBin[i]);
             float sum = 0.0f;
             if (pointHi[i] - pointLo[i] < 1)
                 sum = 0.5f * (dataL[(size_t) k] + dataR[(size_t) k]);
             else
+            {
                 for (int j = pointLo[i]; j <= pointHi[i]; ++j)
-                    sum = juce::jmax (sum, 0.5f * (dataL[(size_t) j] + dataR[(size_t) j]));
-            sumPow[i] = sum;
+                    sum += 0.5f * (dataL[(size_t) j] + dataR[(size_t) j]);
+                sum /= (float) (pointHi[i] - pointLo[i] + 1);
+            }
+            sumPow[i] = sum * (float) fftSize / 4096.0f;
         }
 
         float total = 0.0f;
@@ -380,6 +399,16 @@ private:
             lowInR += pr[k];
             lowInC += cross[(size_t) k];
         }
+    }
+
+    /** Power at fractional offset t (-0.5..0.5) from the middle of three
+        bins, interpolated as a parabola in the log domain. */
+    static float parabolic (float pm, float p0, float pp, float t) noexcept
+    {
+        constexpr float tiny = 1.0e-24f;
+        const float lm = std::log (pm + tiny), l0 = std::log (p0 + tiny), lp = std::log (pp + tiny);
+        const float l = l0 + 0.5f * t * (lp - lm) + 0.5f * t * t * (lp - 2.0f * l0 + lm);
+        return std::exp (juce::jmin (l, juce::jmax (lm, juce::jmax (l0, lp)) + 0.5f));   // never more than 2 dB over the bins
     }
 
     void binValues (int k, float& a, float& b) const noexcept

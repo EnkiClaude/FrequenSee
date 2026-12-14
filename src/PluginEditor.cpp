@@ -321,6 +321,7 @@ void LayoutOverlay::mouseDown (const juce::MouseEvent& e)
     {
         mode = Mode::resizing;
         active = arrangement.splitters[(size_t) splitter];
+        const juce::ScopedLock sl (lock);
         startA = layout.weight (active.level, active.row, active.column, active.a);
         startB = layout.weight (active.level, active.row, active.column, active.b);
         return;
@@ -343,6 +344,7 @@ void LayoutOverlay::mouseDrag (const juce::MouseEvent& e)
         const float delta = (float) (active.isHorizontalDrag() ? e.getDistanceFromDragStartX() : e.getDistanceFromDragStartY());
         const float sizeA = juce::jlimit (minimum, total - minimum, active.sizeA + delta);
         const float weights = startA + startB;
+        const juce::ScopedLock sl (lock);
         layout.weight (active.level, active.row, active.column, active.a) = weights * sizeA / total;
         layout.weight (active.level, active.row, active.column, active.b) = weights * (total - sizeA) / total;
 
@@ -429,6 +431,7 @@ void LayoutOverlay::apply (const Drop& d, int sourcePanel)
     if (! d.valid || sourcePanel < 0)
         return;
 
+    const juce::ScopedLock sl (lock);
     if (d.edge) layout.moveToEdge (sourcePanel, d.top);
     else        layout.moveBeside (sourcePanel, d.target, d.side);
 
@@ -589,6 +592,7 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     // A project saved with a reference brings it back for the whole session,
     // unless another instance already holds a newer one.
     auto& shared = sharedReference();
+    const juce::ScopedLock lock (processor.stateLock);
     if (! processor.reference.empty() && shared.db.empty())
     {
         shared.db = processor.reference;
@@ -597,6 +601,9 @@ Workspace::Workspace (FrequenSeeProcessor& p)
         ++shared.version;
     }
     syncReference();
+
+    // Audio queued while no window was open is stale: start from now.
+    processor.fifo.discardAll();
 
     stats.onReset = [this] { resetMeasurement(); };
 
@@ -714,6 +721,24 @@ void Workspace::chooseReferenceFile()
                           });
 }
 
+/** A project or preset restored while the window is open may carry its own
+    reference: make it the session's reference. */
+void Workspace::adoptRestoredReference()
+{
+    std::vector<float> db;
+    juce::String name;
+    float lufs = -120.0f;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        if (processor.reference.empty() || processor.reference == ui.reference)
+            return;
+        db = processor.reference;
+        name = processor.referenceName;
+        lufs = processor.referenceLufs;
+    }
+    applyReference (std::move (db), name, lufs);
+}
+
 void Workspace::syncReference()
 {
     const auto& shared = sharedReference();
@@ -721,9 +746,12 @@ void Workspace::syncReference()
         return;
 
     seenReferenceVersion = shared.version;
-    processor.reference = shared.db;
-    processor.referenceName = shared.name;
-    processor.referenceLufs = shared.lufs;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        processor.reference = shared.db;
+        processor.referenceName = shared.name;
+        processor.referenceLufs = shared.lufs;
+    }
     ui.reference = shared.db;
     ui.referenceName = shared.name;
     ui.referenceLufs = shared.lufs;
@@ -759,6 +787,7 @@ void Workspace::updateReferenceOffset()
 
 LayoutPreset Workspace::currentLayout (const juce::String& name) const
 {
+    const juce::ScopedLock lock (processor.stateLock);
     LayoutPreset preset { name, processor.layout, {} };
     for (int i = 0; i < numPanels; ++i)
         preset.visible[(size_t) i] = processor.getSetting (panelSetting (i)) != 0;
@@ -767,7 +796,10 @@ LayoutPreset Workspace::currentLayout (const juce::String& name) const
 
 void Workspace::applyLayout (const LayoutPreset& preset)
 {
-    processor.layout = preset.layout.isValid() ? preset.layout : PanelLayout::defaults();
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        processor.layout = preset.layout.isValid() ? preset.layout : PanelLayout::defaults();
+    }
     for (int i = 0; i < numPanels; ++i)
         processor.setSetting (panelSetting (i), preset.visible[(size_t) i] ? 1 : 0);
     applySettings();   // docks any popped-out panel the layout switches off, and lays out the window
@@ -1070,7 +1102,10 @@ void Workspace::timerCallback()
 void Workspace::advanceFrame (float dt)
 {
     if (processor.stateVersion.load() != seenStateVersion)
+    {
+        adoptRestoredReference();
         applySettings();
+    }
 
     const double rate = processor.analysisRate.load();
     scope.sampleRate = rate;
@@ -1201,7 +1236,7 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
       ui (w.ui),
       toggles (ui, p),
       settingsPanel (ui, p),
-      overlay (ui, p.layout)
+      overlay (ui, p.layout, p.stateLock)
 {
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
@@ -1232,7 +1267,12 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     };
 
     // Read the saved size first: laying the window out stores its size.
-    const int width = processor.editorWidth, height = processor.editorHeight;
+    int width, height;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        width = processor.editorWidth;
+        height = processor.editorHeight;
+    }
     workspace.setEditor (this);
     panelsChanged();
     setResizable (true, true);
@@ -1362,8 +1402,13 @@ void FrequenSeeEditor::resized()
     if (getWidth() <= 0 || getHeight() <= 0)
         return;
 
-    processor.editorWidth = getWidth();
-    processor.editorHeight = getHeight();
+    af::PanelLayout layout;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        processor.editorWidth = getWidth();
+        processor.editorHeight = getHeight();
+        layout = processor.layout;
+    }
 
     auto area = getLocalBounds();
     auto header = area.removeFromTop (headerHeight).reduced (14, 0);
@@ -1379,7 +1424,7 @@ void FrequenSeeEditor::resized()
     area = getLocalBounds().withTrimmedTop (headerHeight).reduced (6, 0).withTrimmedBottom (6);
 
     const auto visible = workspace.dockedPanels();
-    auto arrangement = af::arrange (processor.layout, visible, area);
+    auto arrangement = af::arrange (layout, visible, area);
     for (int i = 0; i < af::numPanels; ++i)
     {
         if (workspace.isPopped (i))

@@ -75,9 +75,7 @@ inline const std::vector<LayoutPreset>& builtInLayouts()
         v.push_back ({ "Everything", PanelLayout::defaults(),
                        panels ({ pSpectrum, pSpectrogram, pWaveform, pHistory, pField, pScope, pVu, pLevels, pStats }) });
 
-        for (auto& p : v)
-            jassert (p.layout.isValid());
-        return v;
+        return v;   // the self-test checks that every layout is valid
     }();
     return presets;
 }

@@ -133,6 +133,7 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
     for (size_t i = 0; i < settings.size(); ++i)
         xml.setAttribute (infos[i].id, settings[i].load());
 
+    const juce::ScopedLock lock (stateLock);
     xml.setAttribute ("width", editorWidth);
     xml.setAttribute ("height", editorHeight);
     xml.addChildElement (layout.toXml().release());
@@ -161,6 +162,7 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
         for (size_t i = 0; i < settings.size(); ++i)
             setSetting ((af::Setting) i, xml->getIntAttribute (infos[i].id, infos[i].defaultIndex));
 
+        const juce::ScopedLock lock (stateLock);
         editorWidth  = xml->getIntAttribute ("width", editorWidth);
         editorHeight = xml->getIntAttribute ("height", editorHeight);
         if (auto* saved = xml->getChildByName ("Layout"))

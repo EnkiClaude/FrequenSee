@@ -81,6 +81,15 @@ public:
                 juce::PathStrokeType (1.4f).createDashedStroke (dashed, curveB, dashes, 2);
                 g.setColour (t.text.withAlpha (0.75f));
                 g.fillPath (dashed);
+
+                // The reference is a long-term average, so compare it with this
+                // track's long-term average, measured the same way.
+                if (ownAverage (db))
+                {
+                    buildCurve (curveB, plot, db);
+                    g.setColour (t.warn.withAlpha (0.9f));
+                    g.strokePath (curveB, juce::PathStrokeType (1.6f));
+                }
             }
         }
 
@@ -105,6 +114,8 @@ public:
                 label << "  " << juce::String (ui.referenceLufs, 1) << " LUFS";
             if (ui.referenceMatched)
                 label << "  MATCHED " << (ui.referenceOffset >= 0.0f ? "+" : "") << juce::String (ui.referenceOffset, 1) << " DB";
+            float avg[SpectrumEngine::numPoints];
+            label << (ownAverage (avg) ? "   AMBER: YOUR AVERAGE" : "   (YOUR AVERAGE APPEARS AFTER A FEW SECONDS)");
             g.drawText (label, juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, plot.getWidth() - 16.0f, 12.0f),
                         juce::Justification::centredLeft, true);
         }
@@ -137,6 +148,17 @@ private:
         const float tilt = ui.engine.getTilt();
         for (int i = 0; i < SpectrumEngine::numPoints; ++i)
             db[i] = ui.reference[(size_t) i] + tilt * SpectrumEngine::tiltFactor (i) + ui.referenceOffset;
+    }
+
+    /** This track's long-term average as drawn (with the display tilt). */
+    bool ownAverage (float* db) const
+    {
+        if (! ui.engine.averageSpectrum (db))
+            return false;
+        const float tilt = ui.engine.getTilt();
+        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+            db[i] += tilt * SpectrumEngine::tiltFactor (i);
+        return true;
     }
 
     juce::Rectangle<float> plotArea() const
@@ -570,14 +592,17 @@ private:
 
         juce::String text = formatFrequency (hz) + "   " + noteName (hz) + "   "
                           + (db < -ui.rangeDb - 10.0f ? juce::String ("--") : juce::String (db, 1) + " dB");
-        if (hasReference() && db >= -ui.rangeDb - 10.0f)
+        if (hasReference())
         {
-            float ref[SpectrumEngine::numPoints];
+            float ref[SpectrumEngine::numPoints], avg[SpectrumEngine::numPoints];
             referenceCurve (ref);
-            const float d = db - ref[index];
-            text += "   " + juce::String (d >= 0.0f ? "+" : "") + juce::String (d, 1) + " vs ref";
+            if (ownAverage (avg))   // average against average: the like-for-like comparison
+            {
+                const float d = avg[index] - ref[index];
+                text += "   avg " + juce::String (d >= 0.0f ? "+" : "") + juce::String (d, 1) + " vs ref";
+            }
         }
-        auto box = juce::Rectangle<float> (hasReference() ? 260.0f : 170.0f, 22.0f)
+        auto box = juce::Rectangle<float> (hasReference() ? 275.0f : 170.0f, 22.0f)
                        .withPosition (hover.x + 10.0f, plot.getY() + 6.0f);
         if (box.getRight() > plot.getRight())
             box.setX (hover.x - 10.0f - box.getWidth());

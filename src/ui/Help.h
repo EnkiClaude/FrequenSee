@@ -13,7 +13,8 @@ inline const char* panel (int index)
     static const char* const tips[] = {
         // spectrum
         "Spectrum: level across frequency, bass on the left. Hover for the frequency, musical note "
-        "and level. The faint line holds recent peaks; a dashed line is your reference (REF).",
+        "and level. The faint line holds recent peaks. With a reference loaded (REF), the dashed line is "
+        "its average spectrum and the amber line is this track's average, measured the same way.",
         // loudness history
         "Loudness history: the last two minutes of short-term loudness (bold) and momentary "
         "loudness (faint). The dashed line is your loudness target.",
@@ -87,7 +88,7 @@ inline const char* setting (const char* id)
         { "channels",     "Analyse the stereo sum, left and right separately, or mid (centre) and side (stereo) separately." },
         { "speed",        "How quickly the spectrum falls back after a peak." },
         { "smooth",       "Averages neighbouring frequencies for a cleaner curve." },
-        { "tilt",         "Tilts the display so pink noise looks flat; 4.5 dB/oct makes a typical balanced mix look roughly flat." },
+        { "tilt",         "Tilts the display up towards the highs, as most analysers do. 4.5 dB/oct is the common mixing convention: a typical balanced mix then looks roughly level." },
         { "range",        "How many dB the spectrum shows from top to bottom." },
         { "peakhold",     "Shows recent peaks as a faint line above the spectrum." },
         { "refmatch",     "Matched shifts the reference to this track's level, so you compare tone instead of volume." },

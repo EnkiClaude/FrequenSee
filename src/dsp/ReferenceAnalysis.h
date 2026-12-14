@@ -60,7 +60,8 @@ inline ReferenceAnalysis analyseReferenceFile (const juce::File& file, std::func
     auto meter  = std::make_unique<LoudnessMeter>();
     auto engine = std::make_unique<SpectrumEngine>();
     auto fifo   = std::make_unique<AnalysisFifo>();
-    meter->prepare (rate, 2);
+    const int channels = reader->numChannels > 1 ? 2 : 1;
+    meter->prepare (rate, channels);   // a mono file is measured as one channel, like a live mono track
 
     for (juce::int64 pos = 0; pos < length; pos += hop)
     {
@@ -74,11 +75,11 @@ inline ReferenceAnalysis analyseReferenceFile (const juce::File& file, std::func
         buffer.clear();
         reader->read (&buffer, 0, n, pos, true, true);
 
-        // mono files are analysed as a centred stereo signal
+        // the spectrum sees a mono file as a centred stereo signal
         const float* l = buffer.getReadPointer (0);
         const float* r = buffer.getNumChannels() > 1 ? buffer.getReadPointer (1) : l;
         const float* in[2] = { l, r };
-        meter->process (in, 2, n);
+        meter->process (in, channels, n);
         fifo->push (l, r, n);
         engine->update (*fifo, rate, (float) n / (float) rate);
     }
