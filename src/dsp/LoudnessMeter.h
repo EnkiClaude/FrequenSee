@@ -31,7 +31,7 @@ public:
     {
         sampleRate = newSampleRate > 0.0 ? newSampleRate : 48000.0;
         numCh      = std::clamp (channels, 1, 2);
-        hopSize    = std::max (1, (int) std::lround (sampleRate * 0.1));
+        subSize    = std::max (1, (int) std::lround (sampleRate * 0.01));
 
         designKWeighting();
         designTruePeak();
@@ -57,15 +57,18 @@ public:
         int pos = 0;
         while (pos < numSamples)
         {
-            const int chunk = std::min (numSamples - pos, hopSize - hopFill);
+            const int chunk = std::min (numSamples - pos, subSize - subFill);
+            float chunkPeak = 0.0f;
 
             for (int ch = 0; ch < channels; ++ch)
             {
                 const float* x = in[ch] + pos;
                 auto& s = chan[(size_t) ch];
 
-                blockPeak[ch] = std::max (blockPeak[ch], truePeak (s, x, chunk));
-                hopEnergy += kWeightedEnergy (s, x, chunk);
+                const float pk = truePeak (s, x, chunk);
+                chunkPeak = std::max (chunkPeak, pk);
+                blockPeak[ch] = std::max (blockPeak[ch], pk);
+                subEnergy += kWeightedEnergy (s, x, chunk);
             }
 
             {
@@ -81,12 +84,12 @@ public:
                 sLL += ll; sRR += rr; sLR += lr;
             }
 
-            hopPeak = std::max (hopPeak, std::max (blockPeak[0], blockPeak[1]));
-            hopFill += chunk;
+            hopPeak = std::max (hopPeak, chunkPeak);   // only this chunk: nothing leaks into the next hop
+            subFill += chunk;
             pos += chunk;
 
-            if (hopFill >= hopSize)
-                finishHop();
+            if (subFill >= subSize)
+                finishSubHop();
         }
 
         // Per-block ballistics for the level meters and stereo statistics.
@@ -157,6 +160,9 @@ public:
     std::atomic<float> balance     { 0.0f };
     std::atomic<float> width       { 0.0f };
 
+    /** True-peak oversampling factor in use (for tests). */
+    int getOversampling() const noexcept           { return oversample; }
+
     // Loudness history, one entry per 100 ms. `historyCount` only ever grows;
     // entry i lives at index (i % historySize).
     std::array<std::atomic<float>, historySize> historyM {};
@@ -170,9 +176,8 @@ private:
         double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
     };
 
-    static constexpr int tpTaps  = 12;   // per phase
-    static constexpr int maxOver = 4;
-
+    static constexpr int tpTaps  = 24;   // per phase
+    static constexpr int maxOver = 8;
     struct Channel
     {
         double z[4] = { 0.0, 0.0, 0.0, 0.0 };   // two transposed direct-form II stages
@@ -234,61 +239,61 @@ private:
         return sum;
     }
 
+    /** Polyphase interpolator for true peak. Phase 0 is the original sample
+        itself; phases 1..n-1 evaluate the band-limited signal between samples
+        (Kaiser-windowed sinc, 24 taps each). 8x below 88.2 kHz keeps the worst
+        under-read of a 20 kHz tone at 48 kHz to about 0.07 dB; at higher rates
+        4x is enough, as the same tones sit lower relative to Nyquist. */
     void designTruePeak()
     {
-        // 4x below 80 kHz, 2x below 160 kHz, otherwise sample peak is close enough.
-        oversample = sampleRate < 80000.0 ? 4 : (sampleRate < 160000.0 ? 2 : 1);
+        oversample = sampleRate < 88000.0 ? 8 : 4;
 
         const double pi = 3.14159265358979323846;
-        const int total = oversample * tpTaps;
-        const double centre = (total - 1) * 0.5;
-        const double beta = 7.0;
+        const double beta = 8.0, halfWidth = tpTaps * 0.5 + 0.5;
+        const int delay = tpTaps / 2;
 
-        for (int p = 0; p < oversample; ++p)
+        for (int p = 1; p < oversample; ++p)
         {
-            double sum = 0.0;
-            double c[tpTaps];
-            for (int k = 0; k < tpTaps; ++k)
+            double c[tpTaps], sum = 0.0;
+            for (int j = 0; j < tpTaps; ++j)
             {
-                const int n = p + oversample * k;
-                const double t = (n - centre) / oversample;
-                const double sinc = std::abs (t) < 1.0e-9 ? 1.0 : std::sin (pi * t) / (pi * t);
-                const double r = (n - centre) / (centre + 0.5);
-                const double w = besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - r * r))) / besselI0 (beta);
-                c[k] = sinc * w;
-                sum += c[k];
+                const double d = (double) (j - delay) + (double) p / (double) oversample;   // distance in samples
+                const double sinc = std::sin (pi * d) / (pi * d);                             // d is never 0 here
+                const double r = d / halfWidth;
+                c[j] = sinc * besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - r * r))) / besselI0 (beta);
+                sum += c[j];
             }
-            for (int k = 0; k < tpTaps; ++k)
-                tpCoef[p][k] = (float) (c[k] / sum);
+            for (int j = 0; j < tpTaps; ++j)
+                tpCoef[p][j] = (float) (c[j] / sum);
         }
     }
 
     float truePeak (Channel& s, const float* x, int n) const noexcept
     {
         float pk = 0.0f;
-
-        if (oversample == 1)
-        {
-            for (int i = 0; i < n; ++i)
-                pk = std::max (pk, std::abs (x[i]));
-            return pk;
-        }
-
         int w = s.histPos;
         for (int i = 0; i < n; ++i)
         {
             w = (w == 0 ? tpTaps - 1 : w - 1);
             s.hist[w] = s.hist[w + tpTaps] = x[i];
-            const float* win = s.hist + w;
+            const float* win = s.hist + w;   // win[j] = x[i - j]
 
-            for (int p = 0; p < oversample; ++p)
+            float m = std::abs (x[i]);   // phase 0: the sample itself
+            for (int p = 1; p < oversample; ++p)
             {
+                // four independent sums, so the multiply-adds can overlap
                 const float* c = tpCoef[p];
-                float acc = 0.0f;
-                for (int k = 0; k < tpTaps; ++k)
-                    acc += c[k] * win[k];
-                pk = std::max (pk, std::abs (acc));
+                float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+                for (int j = 0; j < tpTaps; j += 4)
+                {
+                    a0 += c[j]     * win[j];
+                    a1 += c[j + 1] * win[j + 1];
+                    a2 += c[j + 2] * win[j + 2];
+                    a3 += c[j + 3] * win[j + 3];
+                }
+                m = std::max (m, std::abs ((a0 + a1) + (a2 + a3)));
             }
+            pk = std::max (pk, m);
         }
         s.histPos = w;
         return pk;
@@ -317,38 +322,60 @@ private:
         return sum;
     }
 
-    void finishHop() noexcept
+    /** Every 10 ms. Momentary and short-term loudness (and their maxima) are
+        updated at this rate, so short bursts are caught near their peak; the
+        gating blocks, loudness range and history advance every 100 ms, as
+        BS.1770 and Tech 3342 specify. */
+    void finishSubHop() noexcept
     {
-        hops[(size_t) hopIndex]     = hopEnergy / (double) hopSize;
-        hopPeaks[(size_t) hopIndex] = hopPeak;
-        hopIndex = (hopIndex + 1) % numHops;
-        hopEnergy = 0.0;
-        hopPeak = 0.0f;
-        hopFill = 0;
-        ++hopsDone;
+        const double v = subEnergy / (double) subSize;
+        sumM += v - subs[(size_t) ((subIndex - subsPerM + numSubs) % numSubs)];
+        sumS += v - subs[(size_t) subIndex];
+        subs[(size_t) subIndex] = v;
+        subIndex = (subIndex + 1) % numSubs;
+        subEnergy = 0.0;
+        subFill = 0;
+        ++subsDone;
 
-        double m = 0.0, st = 0.0;
-        float pk = 0.0f;
-        for (int i = 0; i < numHops; ++i)
+        if (subsDone % subsPerHop == 0)
         {
-            st += hops[(size_t) i];
-            pk = std::max (pk, hopPeaks[(size_t) i]);
+            // recompute exactly now and then, so rounding cannot accumulate over hours
+            sumM = sumS = 0.0;
+            for (int k = 1; k <= numSubs; ++k)
+            {
+                const double e = subs[(size_t) ((subIndex - k + numSubs) % numSubs)];
+                sumS += e;
+                if (k <= subsPerM)
+                    sumM += e;
+            }
         }
-        for (int i = 1; i <= 4; ++i)
-            m += hops[(size_t) ((hopIndex - i + numHops) % numHops)];
 
-        m *= 0.25;
-        st /= (double) numHops;
-
+        const double m = std::max (0.0, sumM / (double) subsPerM);
+        const double st = std::max (0.0, sumS / (double) numSubs);
         const float lm = toLufs (m), ls = toLufs (st);
         momentary.store (lm, std::memory_order_relaxed);
         shortTerm.store (ls, std::memory_order_relaxed);
-        peakShort.store (toDb (pk), std::memory_order_relaxed);
 
-        if (hopsDone >= 4 && lm > momentaryMax.load (std::memory_order_relaxed))
+        if (subsDone >= (uint64_t) subsPerM && lm > momentaryMax.load (std::memory_order_relaxed))
             momentaryMax.store (lm, std::memory_order_relaxed);
-        if (hopsDone >= numHops && ls > shortTermMax.load (std::memory_order_relaxed))
+        if (subsDone >= (uint64_t) numSubs && ls > shortTermMax.load (std::memory_order_relaxed))
             shortTermMax.store (ls, std::memory_order_relaxed);
+
+        if (subsDone % subsPerHop == 0)
+            finishHop (m, st, lm, ls);
+    }
+
+    void finishHop (double m, double st, float lm, float ls) noexcept
+    {
+        hopPeaks[(size_t) hopIndex] = hopPeak;
+        hopIndex = (hopIndex + 1) % numHops;
+        hopPeak = 0.0f;
+        ++hopsDone;
+
+        float pk = 0.0f;
+        for (float h : hopPeaks)
+            pk = std::max (pk, h);
+        peakShort.store (toDb (pk), std::memory_order_relaxed);
 
         // An "over" is each time the true peak rises above the -1 dBTP ceiling
         // most streaming services ask for; a long passage above it counts once.
@@ -364,7 +391,7 @@ private:
 
         if (hopsDone >= 4 && lm > gateFloor)
         {
-            const int bin = binFor (lm);
+            const int bin = fineBinFor (lm);
             intCount[(size_t) bin] += 1;
             intEnergy[(size_t) bin] += m;
             updateIntegrated();
@@ -380,6 +407,13 @@ private:
         }
     }
 
+    /** Integrated loudness uses 0.01 LU bins, so a block can only be put on
+        the wrong side of the relative gate if it lies within 0.005 LU of it. */
+    static int fineBinFor (float lufs) noexcept
+    {
+        return std::clamp ((int) ((lufs - gateFloor) * 100.0f), 0, numFineBins - 1);
+    }
+
     static int binFor (float lufs) noexcept
     {
         return std::clamp ((int) ((lufs - gateFloor) * 10.0f), 0, numBins - 1);
@@ -391,12 +425,13 @@ private:
     }
 
     /** Mean energy of all histogram entries at or above `fromBin`. */
-    static double gatedMean (const std::array<uint32_t, 800>& counts,
-                             const std::array<double, 800>& energy, int fromBin) noexcept
+    template <size_t N>
+    static double gatedMean (const std::array<uint32_t, N>& counts,
+                             const std::array<double, N>& energy, int fromBin) noexcept
     {
         double e = 0.0;
         uint64_t n = 0;
-        for (int i = fromBin; i < numBins; ++i)
+        for (size_t i = (size_t) std::max (0, fromBin); i < N; ++i)
         {
             e += energy[(size_t) i];
             n += counts[(size_t) i];
@@ -410,8 +445,12 @@ private:
         if (absGated <= 0.0)
             return;
 
+        // include the bins whose centre is at or above the relative gate
         const float relGate = toLufs (absGated) - 10.0f;
-        const double gated = gatedMean (intCount, intEnergy, binFor (relGate));
+        int first = fineBinFor (relGate);
+        if (gateFloor + ((float) first + 0.5f) * 0.01f < relGate)
+            ++first;
+        const double gated = gatedMean (intCount, intEnergy, first);
         integrated.store (toLufs (gated > 0.0 ? gated : absGated), std::memory_order_relaxed);
     }
 
@@ -446,14 +485,19 @@ private:
 
     void resetMeasurement() noexcept
     {
-        hops.fill (0.0);
+        subs.fill (0.0);
         hopPeaks.fill (0.0f);
         intCount.fill (0);  intEnergy.fill (0.0);
         lraCount.fill (0);  lraEnergy.fill (0.0);
-        hopIndex = 0; hopFill = 0; hopsDone = 0;
-        hopEnergy = 0.0; hopPeak = 0.0f;
+        subIndex = 0; subFill = 0; subsDone = 0; hopIndex = 0; hopsDone = 0;
+        subEnergy = sumM = sumS = 0.0; hopPeak = 0.0f;
         tpMaxLin = 0.0f;
         peakLin[0] = peakLin[1] = 0.0f;
+
+        // stereo statistics too, so nothing stale survives a change to mono
+        smLL = smRR = smLR = 0.0;
+        vuMs[0] = vuMs[1] = 0.0;
+        correlation.store (1.0f); balance.store (0.0f); width.store (0.0f);
 
         momentary.store (silence);  shortTerm.store (silence);
         integrated.store (silence); range.store (0.0f);
@@ -463,28 +507,34 @@ private:
     }
 
     //==============================================================================
-    static constexpr int   numHops   = 30;      // 3 s of 100 ms hops
-    static constexpr int   numBins   = 800;     // 0.1 LU steps from -70 to +10 LUFS
-    static constexpr float gateFloor = -70.0f;
+    static constexpr int   numSubs     = 300;   // 3 s of 10 ms sub-hops
+    static constexpr int   subsPerM    = 40;    // 400 ms
+    static constexpr int   subsPerHop  = 10;    // 100 ms
+    static constexpr int   numHops     = 30;    // 3 s of 100 ms hops (peaks)
+    static constexpr int   numBins     = 800;   // 0.1 LU steps from -70 to +10 LUFS (loudness range)
+    static constexpr int   numFineBins = 8000;  // 0.01 LU steps (integrated loudness)
+    static constexpr float gateFloor   = -70.0f;
 
     double sampleRate = 48000.0;
-    int numCh = 2, hopSize = 4800, oversample = 4;
+    int numCh = 2, subSize = 480, oversample = 8;
 
     Biquad shelf, highpass;
-    float tpCoef[maxOver][tpTaps] = {};
+    alignas (32) float tpCoef[maxOver][tpTaps] = {};   // [phase][tap]
     std::array<Channel, 2> chan;
 
-    std::array<double, numHops> hops {};
+    std::array<double, numSubs> subs {};
     std::array<float, numHops> hopPeaks {};
-    int hopIndex = 0, hopFill = 0;
-    uint64_t hopsDone = 0;
-    double hopEnergy = 0.0;
+    int subIndex = 0, subFill = 0, hopIndex = 0;
+    uint64_t subsDone = 0, hopsDone = 0;
+    double subEnergy = 0.0, sumM = 0.0, sumS = 0.0;
     float hopPeak = 0.0f;
     bool wasOver = false;
     static constexpr float overThreshold = 0.89125094f;   // -1 dBTP
 
-    std::array<uint32_t, numBins> intCount {}, lraCount {};
-    std::array<double, numBins> intEnergy {}, lraEnergy {};
+    std::array<uint32_t, numFineBins> intCount {};
+    std::array<double, numFineBins> intEnergy {};
+    std::array<uint32_t, numBins> lraCount {};
+    std::array<double, numBins> lraEnergy {};
 
     float tpMaxLin = 0.0f;
     float peakLin[2] = { 0.0f, 0.0f };
