@@ -321,6 +321,7 @@ void LayoutOverlay::mouseDown (const juce::MouseEvent& e)
     {
         mode = Mode::resizing;
         active = arrangement.splitters[(size_t) splitter];
+        const juce::ScopedLock sl (lock);
         startA = layout.weight (active.level, active.row, active.column, active.a);
         startB = layout.weight (active.level, active.row, active.column, active.b);
         return;
@@ -343,6 +344,7 @@ void LayoutOverlay::mouseDrag (const juce::MouseEvent& e)
         const float delta = (float) (active.isHorizontalDrag() ? e.getDistanceFromDragStartX() : e.getDistanceFromDragStartY());
         const float sizeA = juce::jlimit (minimum, total - minimum, active.sizeA + delta);
         const float weights = startA + startB;
+        const juce::ScopedLock sl (lock);
         layout.weight (active.level, active.row, active.column, active.a) = weights * sizeA / total;
         layout.weight (active.level, active.row, active.column, active.b) = weights * (total - sizeA) / total;
 
@@ -429,6 +431,7 @@ void LayoutOverlay::apply (const Drop& d, int sourcePanel)
     if (! d.valid || sourcePanel < 0)
         return;
 
+    const juce::ScopedLock sl (lock);
     if (d.edge) layout.moveToEdge (sourcePanel, d.top);
     else        layout.moveBeside (sourcePanel, d.target, d.side);
 
@@ -514,7 +517,7 @@ const PanelInfo& panelInfo (int index)
         { "Spectrum", "SPEC",         sShowSpectrum,    680, 380, 320, 180 },
         { "Loudness history", "HIST", sShowHistory,     620, 240, 280, 130 },
         { "Stereo field", "FIELD",     sShowField,       440, 460, 240, 220 },
-        { "Levels", "LEVELS",           sShowLevels,      110, 380,  70, 160 },
+        { "Levels", "PEAK",           sShowLevels,      110, 380,  70, 160 },
         { "Readouts", "STATS",         sShowStats,       900, 120, 180,  70 },
         { "Waveform", "WAVE",         sShowWaveform,    720, 180, 260, 100 },
         { "Oscilloscope", "SCOPE",     sShowScope,       520, 300, 220, 140 },
@@ -561,6 +564,8 @@ namespace
 struct SharedReference
 {
     std::vector<float> db;
+    juce::String name;
+    float lufs = -120.0f;
     uint32_t version = 0;   // 0: never set
 };
 
@@ -587,12 +592,18 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     // A project saved with a reference brings it back for the whole session,
     // unless another instance already holds a newer one.
     auto& shared = sharedReference();
+    const juce::ScopedLock lock (processor.stateLock);
     if (! processor.reference.empty() && shared.db.empty())
     {
         shared.db = processor.reference;
+        shared.name = processor.referenceName;
+        shared.lufs = processor.referenceLufs;
         ++shared.version;
     }
     syncReference();
+
+    // Audio queued while no window was open is stale: start from now.
+    processor.fifo.discardAll();
 
     stats.onReset = [this] { resetMeasurement(); };
 
@@ -616,12 +627,18 @@ bool Workspace::canCaptureReference() const
 void Workspace::captureReference()
 {
     std::vector<float> db ((size_t) SpectrumEngine::numPoints);
-    if (! ui.engine.averageSpectrum (db.data()))
-        return;
+    if (ui.engine.averageSpectrum (db.data()))
+        applyReference (std::move (db), "captured", processor.meter.integrated.load());
+}
 
+void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs)
+{
     auto& shared = sharedReference();
     shared.db = std::move (db);
+    shared.name = name;
+    shared.lufs = lufs;
     ++shared.version;
+    setReferenceStatus ({}, false);
     syncReference();
 }
 
@@ -629,8 +646,97 @@ void Workspace::clearReference()
 {
     auto& shared = sharedReference();
     shared.db.clear();
+    shared.name = {};
+    shared.lufs = -120.0f;
     ++shared.version;
     syncReference();
+}
+
+/** Analyses a reference file off the message thread, then hands the result back. */
+class Workspace::ReferenceLoader final : public juce::Thread
+{
+public:
+    ReferenceLoader (Workspace& w, const juce::File& f)
+        : juce::Thread ("FrequenSee reference"), owner (&w), file (f)   {}
+
+    void run() override
+    {
+        auto result = std::make_shared<ReferenceAnalysis> (analyseReferenceFile (file, [this] { return threadShouldExit(); }));
+        if (threadShouldExit())
+            return;
+
+        juce::MessageManager::callAsync ([weak = owner, result, name = file.getFileName()]
+        {
+            if (weak != nullptr)
+                weak->referenceLoaded (*result, name);
+        });
+    }
+
+private:
+    juce::WeakReference<Workspace> owner;
+    juce::File file;
+};
+
+void Workspace::loadReferenceFile (const juce::File& file)
+{
+    if (loader != nullptr)
+        loader->stopThread (4000);
+
+    setReferenceStatus ("analysing " + file.getFileName() + " ...", false);
+    loader = std::make_unique<ReferenceLoader> (*this, file);
+    loader->startThread (juce::Thread::Priority::low);
+}
+
+void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::String& name)
+{
+    if (loader != nullptr)
+    {
+        loader->stopThread (1000);   // already finished: this only joins it
+        loader.reset();
+    }
+
+    if (result.ok)
+        applyReference (result.db, name, result.lufs);
+    else
+        setReferenceStatus ("could not use " + name + ": " + result.error, true);
+}
+
+void Workspace::setReferenceStatus (const juce::String& text, bool isError)
+{
+    ui.referenceStatus = text;
+    ui.referenceStatusIsError = isError;
+    referenceStatusUntil = isError ? juce::Time::getMillisecondCounterHiRes() + 8000.0 : 0.0;
+    spectrum.repaint();
+}
+
+void Workspace::chooseReferenceFile()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a reference track", juce::File(),
+                                                   "*.wav;*.wave;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a;*.aac;*.caf");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [weak = juce::WeakReference<Workspace> (this)] (const juce::FileChooser& fc)
+                          {
+                              if (weak != nullptr && fc.getResult().existsAsFile())
+                                  weak->loadReferenceFile (fc.getResult());
+                          });
+}
+
+/** A project or preset restored while the window is open may carry its own
+    reference: make it the session's reference. */
+void Workspace::adoptRestoredReference()
+{
+    std::vector<float> db;
+    juce::String name;
+    float lufs = -120.0f;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        if (processor.reference.empty() || processor.reference == ui.reference)
+            return;
+        db = processor.reference;
+        name = processor.referenceName;
+        lufs = processor.referenceLufs;
+    }
+    applyReference (std::move (db), name, lufs);
 }
 
 void Workspace::syncReference()
@@ -640,8 +746,15 @@ void Workspace::syncReference()
         return;
 
     seenReferenceVersion = shared.version;
-    processor.reference = shared.db;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        processor.reference = shared.db;
+        processor.referenceName = shared.name;
+        processor.referenceLufs = shared.lufs;
+    }
     ui.reference = shared.db;
+    ui.referenceName = shared.name;
+    ui.referenceLufs = shared.lufs;
     updateReferenceOffset();
     spectrum.repaint();
     if (editor != nullptr)
@@ -672,6 +785,90 @@ void Workspace::updateReferenceOffset()
         ui.referenceOffset = (float) (10.0 * std::log10 (a / b));
 }
 
+LayoutPreset Workspace::currentLayout (const juce::String& name) const
+{
+    const juce::ScopedLock lock (processor.stateLock);
+    LayoutPreset preset { name, processor.layout, {} };
+    for (int i = 0; i < numPanels; ++i)
+        preset.visible[(size_t) i] = processor.getSetting (panelSetting (i)) != 0;
+    return preset;
+}
+
+void Workspace::applyLayout (const LayoutPreset& preset)
+{
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        processor.layout = preset.layout.isValid() ? preset.layout : PanelLayout::defaults();
+    }
+    for (int i = 0; i < numPanels; ++i)
+        processor.setSetting (panelSetting (i), preset.visible[(size_t) i] ? 1 : 0);
+    applySettings();   // docks any popped-out panel the layout switches off, and lays out the window
+}
+
+void Workspace::showLayoutMenu (juce::Component& target)
+{
+    const auto& builtIn = builtInLayouts();
+    userLayouts.load();   // pick up layouts saved from another instance
+    const auto& saved = userLayouts.all();
+
+    juce::PopupMenu menu, remove;
+    menu.setLookAndFeel (&lookAndFeel);
+    menu.addSectionHeader ("Layouts");
+    for (int i = 0; i < (int) builtIn.size(); ++i)
+        menu.addItem (100 + i, builtIn[(size_t) i].name);
+
+    if (! saved.empty())
+    {
+        menu.addSectionHeader ("Your layouts");
+        for (int i = 0; i < (int) saved.size(); ++i)
+        {
+            menu.addItem (200 + i, saved[(size_t) i].name);
+            remove.addItem (300 + i, saved[(size_t) i].name);
+        }
+    }
+
+    menu.addSeparator();
+    menu.addItem (1, "Save current layout...");
+    if (! saved.empty())
+        menu.addSubMenu ("Delete a saved layout", remove);
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target).withMinimumWidth (200),
+                        [weak = juce::WeakReference<Workspace> (this)] (int result)
+                        {
+                            if (weak == nullptr || result == 0)
+                                return;
+                            const auto& builtInList = builtInLayouts();
+                            const auto& user = weak->userLayouts.all();
+                            if (result == 1)
+                                weak->saveLayoutAs();
+                            else if (result >= 100 && result < 100 + (int) builtInList.size())
+                                weak->applyLayout (builtInList[(size_t) (result - 100)]);
+                            else if (result >= 200 && result < 200 + (int) user.size())
+                                weak->applyLayout (user[(size_t) (result - 200)]);
+                            else if (result >= 300 && result < 300 + (int) user.size())
+                                weak->userLayouts.remove (user[(size_t) (result - 300)].name);
+                        });
+}
+
+void Workspace::saveLayoutAs()
+{
+    auto* dialog = new juce::AlertWindow ("Save layout", "Saved layouts are available in every project.",
+                                          juce::MessageBoxIconType::NoIcon);
+    dialog->setLookAndFeel (&lookAndFeel);
+    dialog->addTextEditor ("name", "My layout " + juce::String ((int) userLayouts.all().size() + 1), "Name");
+    dialog->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [weak = juce::WeakReference<Workspace> (this), dialog] (int result)
+        {
+            const auto name = dialog->getTextEditorContents ("name").trim();
+            dialog->setLookAndFeel (nullptr);
+            if (weak != nullptr && result == 1 && name.isNotEmpty())
+                weak->userLayouts.save (weak->currentLayout (name));
+        }), true);
+}
+
 void Workspace::showReferenceMenu (juce::Component& target)
 {
     const bool ready = canCaptureReference();
@@ -679,6 +876,7 @@ void Workspace::showReferenceMenu (juce::Component& target)
     menu.setLookAndFeel (&lookAndFeel);
     menu.addSectionHeader ("Reference spectrum");
     menu.addItem (1, ready ? "Capture this track's average" : "Capture (play a few seconds first)", ready);
+    menu.addItem (5, "Load reference file...");
     menu.addItem (2, "Clear reference", hasReference());
     menu.addSeparator();
     menu.addItem (3, "Match level to this track", true, processor.getSetting (sRefMatch) != 0);
@@ -692,6 +890,7 @@ void Workspace::showReferenceMenu (juce::Component& target)
                             if (result == 1) weak->captureReference();
                             if (result == 2) weak->clearReference();
                             if (result == 4) weak->ui.engine.resetAverage();
+                            if (result == 5) weak->chooseReferenceFile();
                             if (result == 3)
                             {
                                 weak->processor.setSetting (sRefMatch, weak->processor.getSetting (sRefMatch) != 0 ? 0 : 1);
@@ -703,6 +902,8 @@ void Workspace::showReferenceMenu (juce::Component& target)
 Workspace::~Workspace()
 {
     stopTimer();
+    if (loader != nullptr)
+        loader->stopThread (4000);
     if (&tooltipWindow->getLookAndFeel() == &lookAndFeel)
         tooltipWindow->setLookAndFeel (nullptr);   // it may outlive this workspace
     processor.editorOpen.store (false);
@@ -825,6 +1026,7 @@ void Workspace::applySettings()
     e.setSmoothingPoints (std::array<int, 3> { 0, 2, 4 }[(size_t) get (sSmooth)]);
     e.setTilt (std::array<float, 3> { 0.0f, 3.0f, 4.5f }[(size_t) get (sTilt)]);
     e.setPeakHold (get (sPeakHold) != 0);
+    e.setLowEndFrequency (std::array<float, 4> { 80.0f, 120.0f, 150.0f, 200.0f }[(size_t) get (sLowFreq)]);
 
     spectrum.showPeaks = get (sPeakHold) != 0;
     spectrum.midSideLegend = get (sChannels) == SpectrumEngine::midSide;
@@ -841,6 +1043,15 @@ void Workspace::applySettings()
     lookAndFeel.setColour (juce::TooltipWindow::textColourId, t.text);
     lookAndFeel.setColour (juce::TooltipWindow::outlineColourId, t.line);
     lookAndFeel.accent = t.a;
+    lookAndFeel.setColour (juce::AlertWindow::backgroundColourId, t.panel);
+    lookAndFeel.setColour (juce::AlertWindow::textColourId, t.text);
+    lookAndFeel.setColour (juce::AlertWindow::outlineColourId, t.line);
+    lookAndFeel.setColour (juce::TextEditor::backgroundColourId, t.bg);
+    lookAndFeel.setColour (juce::TextEditor::textColourId, t.text);
+    lookAndFeel.setColour (juce::TextEditor::outlineColourId, t.line);
+    lookAndFeel.setColour (juce::TextEditor::focusedOutlineColourId, t.a);
+    lookAndFeel.setColour (juce::TextButton::buttonColourId, t.line);
+    lookAndFeel.setColour (juce::TextButton::textColourOffId, t.text);
     tooltipWindow->setLookAndFeel (&lookAndFeel);   // the most recently styled instance wins
     tooltipWindow->setMillisecondsBeforeTipAppears (650);
 
@@ -891,7 +1102,10 @@ void Workspace::timerCallback()
 void Workspace::advanceFrame (float dt)
 {
     if (processor.stateVersion.load() != seenStateVersion)
+    {
+        adoptRestoredReference();
         applySettings();
+    }
 
     const double rate = processor.analysisRate.load();
     scope.sampleRate = rate;
@@ -916,6 +1130,9 @@ void Workspace::advanceFrame (float dt)
         stats.refresh();
         history.refresh();
         syncReference();   // picks up a capture made in another instance
+
+        if (referenceStatusUntil > 0.0 && juce::Time::getMillisecondCounterHiRes() > referenceStatusUntil)
+            setReferenceStatus ({}, false);
 
         const float before = ui.referenceOffset;
         updateReferenceOffset();
@@ -1019,12 +1236,12 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
       ui (w.ui),
       toggles (ui, p),
       settingsPanel (ui, p),
-      overlay (ui, p.layout)
+      overlay (ui, p.layout, p.stateLock)
 {
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
+    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
         addAndMakeVisible (c);
     addChildComponent (settingsPanel);
 
@@ -1038,11 +1255,8 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     };
     settingsButton.onClick = [this] { setSettingsVisible (! settingsPanel.isVisible()); };
     settingsPanel.onChange = [this] { workspace.applySettings(); };
-    settingsPanel.onResetLayout = [this]
-    {
-        processor.layout = af::PanelLayout::defaults();
-        panelsChanged();
-    };
+    settingsPanel.onResetLayout = [this] { workspace.applyLayout (af::builtInLayouts().front()); };
+    layoutButton.onClick = [this] { workspace.showLayoutMenu (layoutButton); };
     overlay.onLayoutChanged = [this] { panelsChanged(); };
     overlay.onPopOut = [this] (int panel) { workspace.popOut (panel); };
     toggles.onToggle = [this] (int panel)
@@ -1053,7 +1267,12 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     };
 
     // Read the saved size first: laying the window out stores its size.
-    const int width = processor.editorWidth, height = processor.editorHeight;
+    int width, height;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        width = processor.editorWidth;
+        height = processor.editorHeight;
+    }
     workspace.setEditor (this);
     panelsChanged();
     setResizable (true, true);
@@ -1105,6 +1324,58 @@ void FrequenSeeEditor::applyWindowOptions()
             top->setAlwaysOnTop (processor.getSetting (af::sPopTop) != 0);
 }
 
+bool FrequenSeeEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    return files.size() == 1 && af::isReferenceFile (juce::File (files[0]));
+}
+
+void FrequenSeeEditor::fileDragEnter (const juce::StringArray&, int, int)
+{
+    dropHover = true;
+    repaint();
+}
+
+void FrequenSeeEditor::fileDragExit (const juce::StringArray&)
+{
+    dropHover = false;
+    repaint();
+}
+
+void FrequenSeeEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    dropHover = false;
+    repaint();
+    if (files.size() == 1)
+        workspace.loadReferenceFile (juce::File (files[0]));
+}
+
+void FrequenSeeEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropHover)
+        return;
+
+    const auto& t = ui.theme;
+    const auto area = getLocalBounds().withTrimmedTop (headerHeight).reduced (10).toFloat();
+    g.setColour (t.bg.withAlpha (0.82f));
+    g.fillRoundedRectangle (area, 10.0f);
+
+    juce::Path outline;
+    outline.addRoundedRectangle (area.reduced (1.0f), 10.0f);
+    juce::Path dashed;
+    const float dashes[] = { 8.0f, 6.0f };
+    juce::PathStrokeType (1.5f).createDashedStroke (dashed, outline, dashes, 2);
+    g.setColour (t.a);
+    g.fillPath (dashed);
+
+    g.setColour (t.text);
+    g.setFont (af::uiFont (18.0f));
+    g.drawText ("Drop to use as the reference", area.withTrimmedBottom (28.0f), juce::Justification::centred, false);
+    g.setColour (t.dim);
+    g.setFont (af::uiFont (12.5f));
+    g.drawText ("its average spectrum is shown as a dashed line in every FrequenSee",
+                area.withTrimmedTop (34.0f), juce::Justification::centred, false);
+}
+
 void FrequenSeeEditor::setSettingsVisible (bool show)
 {
     settingsPanel.setVisible (show);
@@ -1131,8 +1402,13 @@ void FrequenSeeEditor::resized()
     if (getWidth() <= 0 || getHeight() <= 0)
         return;
 
-    processor.editorWidth = getWidth();
-    processor.editorHeight = getHeight();
+    af::PanelLayout layout;
+    {
+        const juce::ScopedLock lock (processor.stateLock);
+        processor.editorWidth = getWidth();
+        processor.editorHeight = getHeight();
+        layout = processor.layout;
+    }
 
     auto area = getLocalBounds();
     auto header = area.removeFromTop (headerHeight).reduced (14, 0);
@@ -1140,6 +1416,7 @@ void FrequenSeeEditor::resized()
     freezeButton.setBounds (header.removeFromRight (64));
     resetButton.setBounds (header.removeFromRight (56));
     refButton.setBounds (header.removeFromRight (40));
+    layoutButton.setBounds (header.removeFromRight (62));
     refButton.setActive (workspace.hasReference());
     toggles.setBounds (header.withTrimmedLeft (150).withTrimmedRight (10));
 
@@ -1147,7 +1424,7 @@ void FrequenSeeEditor::resized()
     area = getLocalBounds().withTrimmedTop (headerHeight).reduced (6, 0).withTrimmedBottom (6);
 
     const auto visible = workspace.dockedPanels();
-    auto arrangement = af::arrange (processor.layout, visible, area);
+    auto arrangement = af::arrange (layout, visible, area);
     for (int i = 0; i < af::numPanels; ++i)
     {
         if (workspace.isPopped (i))

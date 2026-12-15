@@ -31,6 +31,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "wavecolour",  "Waveform colour", "Meters",   { "Spectral", "Theme" }, 0 },
         { "scopetime",   "Oscilloscope",  "Meters",     { "5 ms", "20 ms", "50 ms", "100 ms" }, 1 },
         { "vuref",       "0 VU",          "Meters",     { "-14 dBFS", "-18 dBFS", "-20 dBFS" }, 1 },
+        { "lowfreq",     "Mono check below", "Meters",  { "80 Hz", "120 Hz", "150 Hz", "200 Hz" }, 1 },
 
         { "showspectrum", "Spectrum",        "Panels", { "Off", "On" }, 1 },
         { "showfield",    "Stereo field",    "Panels", { "Off", "On" }, 1 },
@@ -132,6 +133,7 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
     for (size_t i = 0; i < settings.size(); ++i)
         xml.setAttribute (infos[i].id, settings[i].load());
 
+    const juce::ScopedLock lock (stateLock);
     xml.setAttribute ("width", editorWidth);
     xml.setAttribute ("height", editorHeight);
     xml.addChildElement (layout.toXml().release());
@@ -141,7 +143,10 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
         juce::StringArray values;
         for (float v : reference)
             values.add (juce::String (v, 2));
-        xml.createNewChildElement ("Reference")->addTextElement (values.joinIntoString (" "));
+        auto* r = xml.createNewChildElement ("Reference");
+        r->setAttribute ("name", referenceName);
+        r->setAttribute ("lufs", (double) referenceLufs);
+        r->addTextElement (values.joinIntoString (" "));
     }
     copyXmlToBinary (xml, dest);
 }
@@ -157,14 +162,19 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
         for (size_t i = 0; i < settings.size(); ++i)
             setSetting ((af::Setting) i, xml->getIntAttribute (infos[i].id, infos[i].defaultIndex));
 
+        const juce::ScopedLock lock (stateLock);
         editorWidth  = xml->getIntAttribute ("width", editorWidth);
         editorHeight = xml->getIntAttribute ("height", editorHeight);
         if (auto* saved = xml->getChildByName ("Layout"))
             layout = af::PanelLayout::fromXml (*saved);
 
         reference.clear();
+        referenceName = {};
+        referenceLufs = -120.0f;
         if (auto* saved = xml->getChildByName ("Reference"))
         {
+            referenceName = saved->getStringAttribute ("name");
+            referenceLufs = (float) saved->getDoubleAttribute ("lufs", -120.0);
             auto values = juce::StringArray::fromTokens (saved->getAllSubText(), " ", {});
             values.removeEmptyStrings();
             if (values.size() == af::SpectrumEngine::numPoints)

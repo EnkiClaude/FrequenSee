@@ -4,6 +4,7 @@
 //   FrequenSeeTests out.png [theme] [style] [channels] [settings] [width] [height] [field]
 //                                     also render the editor with a test mix
 #include "PluginEditor.h"
+#include "dsp/ReferenceAnalysis.h"
 
 namespace
 {
@@ -92,6 +93,252 @@ void runMeterChecks()
         check ("inverted right channel: correlation", m.correlation.load(), -1.0, 0.01);
         check ("inverted right channel: width", m.width.load(), 1.0, 0.01);
     }
+}
+
+/** Regression checks for the fixes from the accuracy audit. */
+void runAuditChecks()
+{
+    // True peak: a lone sample must read at least its own value.
+    {
+        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        float x[64] = {}; x[10] = 0.5f;
+        const float* in[2] = { x, x };
+        m.process (in, 2, 64);
+        check ("true peak of a single sample (dBTP)", m.truePeakMax.load(), 20.0 * std::log10 (0.5), 0.01);
+    }
+
+    // True peak: fs/4 sine with samples at 45 degrees (EBU 3341 #19 style) at several rates.
+    for (double rate : { 48000.0, 96000.0, 192000.0 })
+    {
+        af::LoudnessMeter m; m.prepare (rate, 2);
+        std::vector<float> x (4800);
+        const double amp = 1.0 / std::sin (twoPi / 8.0);   // samples reach exactly 0 dBFS
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = (float) juce::jlimit (-1.0, 1.0, amp * std::sin (twoPi * 0.25 * (double) i + twoPi / 8.0));
+        const float* in[2] = { x.data(), x.data() };
+        m.process (in, 2, (int) x.size());
+        m.requestReset();   // ignore the start: a tone switched on abruptly really does overshoot
+        for (int b = 0; b < 10; ++b)
+            m.process (in, 2, (int) x.size());
+        char name[96];
+        std::snprintf (name, sizeof name, "true peak fs/4 at 45 deg, %.0f kHz (dBTP)", rate / 1000.0);
+        check (name, m.truePeakMax.load(), 3.01, 0.1);
+    }
+
+    // True peak: a 20 kHz tone at 48 kHz, the hardest in-band case.
+    {
+        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        int64_t n = 0;
+        auto tone = [] (int64_t i, float& l, float& r) { l = r = (float) (0.5 * std::sin (twoPi * 20000.0 * (double) i / fs + 0.3)); };
+        feed (m, 0.2, n, tone);
+        m.requestReset();   // as above: measure the steady tone, not its abrupt start
+        feed (m, 0.5, n, tone);
+        check ("true peak of a 20 kHz -6 dBFS tone at 48 kHz", m.truePeakMax.load(), -6.02, 0.1);
+    }
+
+    // Momentary max must catch a 0.4 s burst whatever its timing (EBU 3341 #13 style).
+    for (double onset : { 0.0, 0.033, 0.071 })
+    {
+        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        int64_t n = 0;
+        const double amp = std::pow (10.0, -20.0 / 20.0);
+        const auto start = (int64_t) ((1.0 + onset) * fs), end = start + (int64_t) (0.4 * fs);
+        feed (m, 3.0, n, [=] (int64_t i, float& l, float& r)
+        {
+            l = r = (i >= start && i < end) ? (float) (amp * std::sin (twoPi * 997.0 * (double) i / fs)) : 0.0f;
+        });
+        char name[96];
+        std::snprintf (name, sizeof name, "momentary max of a 0.4 s burst, onset +%.0f ms", onset * 1000.0);
+        check (name, m.momentaryMax.load(), -20.0, 0.1);
+    }
+
+    // Stereo readouts must not freeze after a change to mono.
+    {
+        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        int64_t n = 0;
+        feed (m, 1.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.5 * std::sin (twoPi * 440.0 * (double) i / fs)); r = -l; });
+        m.prepare (48000.0, 1);
+        check ("correlation after switching to mono", m.correlation.load(), 1.0, 0.001);
+    }
+
+    // Long-term average spectrum: pink noise slopes -3 dB/oct and the level
+    // does not depend on the FFT size.
+    float levelAt1k[2] = {};
+    int which = 0;
+    for (int order : { 11, 13 })
+    {
+        af::SpectrumEngine engine;
+        engine.setOrder (order);
+        af::AnalysisFifo fifo;
+        juce::Random rng (7);
+        double b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+        float l[800], r[800];
+        for (int frame = 0; frame < 600; ++frame)   // 10 s
+        {
+            for (int i = 0; i < 800; ++i)
+            {
+                // Paul Kellet's pink-noise filter
+                const double w = rng.nextDouble() * 2.0 - 1.0;
+                b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759;
+                b2 = 0.96900 * b2 + w * 0.1538520; b3 = 0.86650 * b3 + w * 0.3104856;
+                b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
+                l[i] = r[i] = (float) ((b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.05);
+                b6 = w * 0.115926;
+            }
+            fifo.push (l, r, 800);
+            engine.update (fifo, fs, 1.0f / 60.0f);
+        }
+
+        float db[af::SpectrumEngine::numPoints];
+        engine.averageSpectrum (db);
+        auto at = [&db] (double hz)
+        {
+            int best = 0;
+            for (int i = 0; i < af::SpectrumEngine::numPoints; ++i)
+                if (std::abs (std::log (af::SpectrumEngine::pointFrequency (i) / hz)) < std::abs (std::log (af::SpectrumEngine::pointFrequency (best) / hz)))
+                    best = i;
+            return db[best];
+        };
+        const double slope = (at (8000.0) - at (125.0)) / 6.0;   // six octaves
+        char name[96];
+        std::snprintf (name, sizeof name, "pink noise average slope, FFT %d (dB/oct)", 1 << order);
+        check (name, slope, -3.0, 0.3);
+        levelAt1k[which++] = at (1000.0);
+    }
+    check ("average level independent of FFT size (dB)", levelAt1k[1] - levelAt1k[0], 0.0, 0.5);
+}
+
+void runLowEndChecks()
+{
+    // 60 Hz bass plus a mono 2 kHz tone; only the bass's stereo image changes.
+    auto run = [] (double rightPhase, const char* name, int expected)
+    {
+        af::SpectrumEngine engine;
+        af::AnalysisFifo fifo;
+        float l[800], r[800];
+        int64_t n = 0;
+        for (int frame = 0; frame < 240; ++frame)   // 4 s at 60 fps
+        {
+            for (int i = 0; i < 800; ++i, ++n)
+            {
+                const double t = (double) n / fs;
+                const double hi = 0.1 * std::sin (twoPi * 2000.0 * t);
+                l[i] = (float) (0.5 * std::sin (twoPi * 60.0 * t) + hi);
+                r[i] = (float) (0.5 * std::sin (twoPi * 60.0 * t + rightPhase) + hi);
+            }
+            fifo.push (l, r, 800);
+            engine.update (fifo, fs, 1.0f / 60.0f);
+        }
+        const auto verdict = af::LowEnd::from (engine);
+        std::printf ("%s  low end, %-30s corr %+.2f side %.2f -> %s\n", verdict.state == expected ? "ok  " : "FAIL", name,
+                     engine.lowCorrelation, engine.lowSide,
+                     verdict.state == af::LowEnd::mono ? "mono" : (verdict.state == af::LowEnd::wide ? "wide" : "out of phase"));
+        if (verdict.state != expected)
+            ++failures;
+    };
+
+    run (0.0,          "mono bass",               af::LowEnd::mono);
+    run (twoPi / 4.0,  "bass 90 degrees apart",   af::LowEnd::wide);
+    run (twoPi / 2.0,  "bass inverted on right",  af::LowEnd::outOfPhase);
+}
+
+/** Writes `seconds` of a stereo signal to a 24-bit WAV file. */
+template <typename Gen>
+bool writeWav (const juce::File& file, double seconds, Gen&& gen)
+{
+    file.deleteFile();
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+    juce::WavAudioFormat wav;
+    const auto options = juce::AudioFormatWriterOptions{}.withSampleRate (fs).withNumChannels (2).withBitsPerSample (24);
+    auto writer = wav.createWriterFor (stream, options);   // takes ownership of the stream on success
+    if (writer == nullptr)
+        return false;
+
+    juce::AudioBuffer<float> buffer (2, 4800);
+    int64_t n = 0;
+    for (int64_t done = 0; done < (int64_t) (seconds * fs); done += 4800)
+    {
+        for (int i = 0; i < 4800; ++i, ++n)
+            gen (n, buffer.getWritePointer (0)[i], buffer.getWritePointer (1)[i]);
+        writer->writeFromAudioSampleBuffer (buffer, 0, 4800);
+    }
+    return true;
+}
+
+void runLayoutPresetChecks()
+{
+    const auto& presets = af::builtInLayouts();
+    bool allValid = ! presets.empty();
+    for (const auto& p : presets)
+        allValid = allValid && p.layout.isValid();
+    check ("built-in layouts are all valid", allValid ? 1.0 : 0.0, 1.0, 0.0);
+
+    // save two layouts, replace one, delete one, and read the file back
+    const auto file = juce::File::createTempFile (".xml");
+    {
+        af::UserLayouts user (file);
+        auto a = presets[1]; a.name = "Club check";
+        auto b = presets[3]; b.name = "Tiny";
+        user.save (a);
+        user.save (b);
+        b.visible[(size_t) af::pVu] = true;
+        user.save (b);   // same name: replaces
+        user.remove ("Club check");
+    }
+    af::UserLayouts reread (file);
+    file.deleteFile();
+    const bool ok = reread.all().size() == 1 && reread.all()[0].name == "Tiny"
+                 && reread.all()[0].visible[(size_t) af::pVu] && reread.all()[0].layout.isValid();
+    check ("saved layouts: save, replace, delete, reload", ok ? 1.0 : 0.0, 1.0, 0.0);
+}
+
+void runReferenceFileChecks()
+{
+    const auto file = juce::File::createTempFile (".wav");
+    const double amp = std::pow (10.0, -23.0 / 20.0);
+    writeWav (file, 12.0, [amp] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)); });
+
+    const auto result = af::analyseReferenceFile (file);
+    file.deleteFile();
+    if (! result.ok)
+    {
+        std::printf ("FAIL  reference file: %s\n", result.error.toRawUTF8());
+        ++failures;
+        return;
+    }
+
+    int loudest = 0;
+    for (int i = 1; i < af::SpectrumEngine::numPoints; ++i)
+        if (result.db[(size_t) i] > result.db[(size_t) loudest])
+            loudest = i;
+
+    check ("reference file 997 Hz -23 dBFS: LUFS", result.lufs, -23.0, 0.2);
+    check ("reference file: loudest frequency (Hz)", af::SpectrumEngine::pointFrequency (loudest), 997.0, 40.0);
+    check ("reference file: length (s)", result.seconds, 12.0, 0.1);
+
+    // a mono file is measured as one channel, like a live mono track: -23 dBFS reads -26 LUFS
+    {
+        const auto mono = juce::File::createTempFile (".wav");
+        mono.deleteFile();
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (mono);
+        juce::WavAudioFormat wav;
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (fs).withNumChannels (1).withBitsPerSample (24));
+        juce::AudioBuffer<float> buffer (1, 4800);
+        int64_t n = 0;
+        for (int b = 0; b < 100; ++b)
+        {
+            for (int i = 0; i < 4800; ++i, ++n)
+                buffer.setSample (0, i, (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)));
+            writer->writeFromAudioSampleBuffer (buffer, 0, 4800);
+        }
+        writer.reset();
+        const auto monoResult = af::analyseReferenceFile (mono);
+        mono.deleteFile();
+        check ("mono reference file -23 dBFS: LUFS", monoResult.lufs, -26.0, 0.2);
+    }
+
+    const auto missing = af::analyseReferenceFile (juce::File::createTempFile (".wav"));
+    check ("reference file: unreadable file is refused", missing.ok ? 1.0 : 0.0, 0.0, 0.0);
 }
 
 /** A busy, deliberately "mix-like" test signal for the snapshot. */
@@ -269,6 +516,27 @@ bool renderSnapshot (const juce::StringArray& args)
             std::printf ("tooltip size: %d x %d\n", tip.getWidth(), tip.getHeight());
             tip.setLookAndFeel (nullptr);
         }
+        else if (scenario == 7)
+        {
+            // Load a darker version of the mix from a file as the reference.
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile ("Reference Mix.wav");
+            TestMix ref;
+            ref.bright = 0.25;
+            writeWav (file, 15.0, [&ref] (int64_t, float& l, float& r) { ref.next (l, r); l *= 1.4f; r *= 1.4f; });
+            const auto result = af::analyseReferenceFile (file);
+            std::printf ("reference file: %s, %.1f LUFS\n", result.ok ? "ok" : result.error.toRawUTF8(), result.lufs);
+            view->getWorkspace().applyReference (result.db, file.getFileName(), result.lufs);
+            file.deleteFile();
+        }
+        else if (scenario == 8)
+        {
+            view->fileDragEnter ({ "/tmp/song.wav" }, 100, 100);
+        }
+        else if (scenario >= 10 && scenario < 10 + (int) af::builtInLayouts().size())
+        {
+            view->getWorkspace().applyLayout (af::builtInLayouts()[(size_t) (scenario - 10)]);
+            std::printf ("layout: %s\n", af::builtInLayouts()[(size_t) (scenario - 10)].name.toRawUTF8());
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);
@@ -356,6 +624,10 @@ int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI gui;
     runMeterChecks();
+    runAuditChecks();
+    runLowEndChecks();
+    runReferenceFileChecks();
+    runLayoutPresetChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

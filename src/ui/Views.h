@@ -81,18 +81,43 @@ public:
                 juce::PathStrokeType (1.4f).createDashedStroke (dashed, curveB, dashes, 2);
                 g.setColour (t.text.withAlpha (0.75f));
                 g.fillPath (dashed);
+
+                // The reference is a long-term average, so compare it with this
+                // track's long-term average, measured the same way.
+                if (ownAverage (db))
+                {
+                    buildCurve (curveB, plot, db);
+                    g.setColour (t.warn.withAlpha (0.9f));
+                    g.strokePath (curveB, juce::PathStrokeType (1.6f));
+                }
             }
         }
 
-        if (hasReference())
+        if (ui.referenceStatus.isNotEmpty())
+        {
+            g.setFont (capsFont());
+            g.setColour (ui.referenceStatusIsError ? t.hot : t.a);
+            g.drawText (ui.referenceStatus.toUpperCase(), juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, plot.getWidth() - 16.0f, 12.0f),
+                        juce::Justification::centredLeft, true);
+        }
+        else if (hasReference())
         {
             g.setFont (capsFont());
             g.setColour (t.dim);
-            const auto label = juce::String ("REF")
-                             + (ui.referenceMatched ? "  MATCHED " + juce::String (ui.referenceOffset >= 0.0f ? "+" : "")
-                                                        + juce::String (ui.referenceOffset, 1) + " DB" : juce::String());
-            g.drawText (label, juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, 220.0f, 12.0f),
-                        juce::Justification::centredLeft, false);
+            auto name = ui.referenceName.isEmpty() ? juce::String() : ui.referenceName;
+            if (name.length() > 32)
+                name = name.substring (0, 30) + "..";
+            auto label = juce::String ("REF");
+            if (name.isNotEmpty())
+                label << "  " << name.toUpperCase();
+            if (ui.referenceLufs > -70.0f)
+                label << "  " << juce::String (ui.referenceLufs, 1) << " LUFS";
+            if (ui.referenceMatched)
+                label << "  MATCHED " << (ui.referenceOffset >= 0.0f ? "+" : "") << juce::String (ui.referenceOffset, 1) << " DB";
+            float avg[SpectrumEngine::numPoints];
+            label << (ownAverage (avg) ? "   AMBER: YOUR AVERAGE" : "   (YOUR AVERAGE APPEARS AFTER A FEW SECONDS)");
+            g.drawText (label, juce::Rectangle<float> (plot.getX() + 8.0f, plot.getY() + 6.0f, plot.getWidth() - 16.0f, 12.0f),
+                        juce::Justification::centredLeft, true);
         }
 
         if (two)
@@ -123,6 +148,17 @@ private:
         const float tilt = ui.engine.getTilt();
         for (int i = 0; i < SpectrumEngine::numPoints; ++i)
             db[i] = ui.reference[(size_t) i] + tilt * SpectrumEngine::tiltFactor (i) + ui.referenceOffset;
+    }
+
+    /** This track's long-term average as drawn (with the display tilt). */
+    bool ownAverage (float* db) const
+    {
+        if (! ui.engine.averageSpectrum (db))
+            return false;
+        const float tilt = ui.engine.getTilt();
+        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+            db[i] += tilt * SpectrumEngine::tiltFactor (i);
+        return true;
     }
 
     juce::Rectangle<float> plotArea() const
@@ -556,14 +592,17 @@ private:
 
         juce::String text = formatFrequency (hz) + "   " + noteName (hz) + "   "
                           + (db < -ui.rangeDb - 10.0f ? juce::String ("--") : juce::String (db, 1) + " dB");
-        if (hasReference() && db >= -ui.rangeDb - 10.0f)
+        if (hasReference())
         {
-            float ref[SpectrumEngine::numPoints];
+            float ref[SpectrumEngine::numPoints], avg[SpectrumEngine::numPoints];
             referenceCurve (ref);
-            const float d = db - ref[index];
-            text += "   " + juce::String (d >= 0.0f ? "+" : "") + juce::String (d, 1) + " vs ref";
+            if (ownAverage (avg))   // average against average: the like-for-like comparison
+            {
+                const float d = avg[index] - ref[index];
+                text += "   avg " + juce::String (d >= 0.0f ? "+" : "") + juce::String (d, 1) + " vs ref";
+            }
         }
-        auto box = juce::Rectangle<float> (hasReference() ? 260.0f : 170.0f, 22.0f)
+        auto box = juce::Rectangle<float> (hasReference() ? 275.0f : 170.0f, 22.0f)
                        .withPosition (hover.x + 10.0f, plot.getY() + 6.0f);
         if (box.getRight() > plot.getRight())
             box.setX (hover.x - 10.0f - box.getWidth());
@@ -687,6 +726,17 @@ public:
         const auto& t = ui.theme;
         const auto panel = drawPanel (g, getLocalBounds(), t);
         drawTitle (g, panel, t, "STEREO FIELD");
+
+        // low-end verdict in the title row, so a wide bass is noticed at a glance
+        const auto low = LowEnd::from (ui.engine);
+        if (low.present)
+        {
+            const auto hz = juce::String (juce::roundToInt (ui.engine.getLowEndFrequency()));
+            g.setFont (capsFont());
+            g.setColour (low.state == LowEnd::mono ? t.dim : (low.state == LowEnd::outOfPhase ? t.hot : t.warn));
+            g.drawText (low.state == LowEnd::mono ? "LOWS MONO <" + hz : (low.state == LowEnd::outOfPhase ? "LOWS OUT OF PHASE <" + hz : "LOWS WIDE <" + hz),
+                        panel.reduced (12.0f, 9.0f).withTrimmedRight (22.0f).removeFromTop (12.0f), juce::Justification::centredRight, false);
+        }
 
         auto area = panel.reduced (8.0f).withTrimmedTop (16.0f);
         const auto corrArea = area.removeFromBottom (36.0f);
@@ -1825,6 +1875,8 @@ public:
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
 
+    LowEnd lowEnd() const                       { return LowEnd::from (ui.engine); }
+
     /** A plain-text summary of the measurement since the last reset. */
     juce::String report() const
     {
@@ -1850,6 +1902,12 @@ public:
           << "Short-term max   " << value (meter.shortTermMax.load(), -70.0f, "LUFS") << "\n"
           << "Correlation      " << (corr >= 0.0f ? "+" : "") << juce::String (corr, 2) << "\n"
           << "Width            " << juce::roundToInt (meter.width.load() * 100.0f) << "%\n";
+        const auto low = lowEnd();
+        r << "Low end (<" << juce::roundToInt (ui.engine.getLowEndFrequency()) << " Hz) "
+          << (! low.present ? juce::String ("--")
+                            : (low.correlation >= 0.0f ? "+" : "") + juce::String (low.correlation, 2)
+                              + (low.state == LowEnd::mono ? " mono" : (low.state == LowEnd::outOfPhase ? " out of phase" : " wide")))
+          << "\n";
         return r;
     }
 
@@ -1897,7 +1955,7 @@ public:
         const auto panel = getLocalBounds().toFloat().reduced (4.0f);   // as drawPanel
         int columns = numTiles;
         float best = 1.0e9f;
-        for (int c : { 1, 2, 3, 5, 9 })   // counts that leave no ragged last row
+        for (int c : { 1, 2, 5, 10 })   // counts that leave no ragged last row
         {
             const int r = (numTiles + c - 1) / c;
             const float tw = panel.getWidth() / (float) c, th = panel.getHeight() / (float) r;
@@ -1963,6 +2021,14 @@ public:
                                                            : juce::String (juce::roundToInt (std::abs (bal) * 100.0f)) + (bal < 0.0f ? "% left" : "% right");
         next[8] = { "WIDTH", juce::String (juce::roundToInt (meter.width.load (std::memory_order_relaxed) * 100.0f)) + "%", balText, t.text };
 
+        const auto low = lowEnd();
+        const auto lowHz = juce::String (juce::roundToInt (ui.engine.getLowEndFrequency())) + " Hz";
+        next[9] = { "LOW END",
+                    low.present ? (low.correlation >= 0.0f ? "+" : "") + juce::String (low.correlation, 2) : juce::String ("--"),
+                    ! low.present ? "below " + lowHz : (low.state == LowEnd::mono ? "mono below " + lowHz
+                                                     : (low.state == LowEnd::outOfPhase ? "out of phase below " + lowHz : "wide below " + lowHz)),
+                    ! low.present || low.state == LowEnd::mono ? t.text : (low.state == LowEnd::outOfPhase ? t.hot : t.warn) };
+
         if (force || next != tiles)
         {
             tiles = next;
@@ -1981,7 +2047,7 @@ public:
         const bool compact = w < 112.0f;
         const float pad = compact ? 9.0f : 14.0f;
         const float valueSize = juce::jlimit (17.0f, 40.0f, juce::jmin (h * 0.34f, w * 0.2f));
-        static const char* shortLabels[numTiles] = { "MOMENT", "SHORT", "INTEGR", "RANGE", "TRUE PK", "PLR", "PSR", "CORREL", "WIDTH" };
+        static const char* shortLabels[numTiles] = { "MOMENT", "SHORT", "INTEGR", "RANGE", "TRUE PK", "PLR", "PSR", "CORREL", "WIDTH", "LOWS" };
 
         for (int i = 0; i < numTiles; ++i)
         {
@@ -2026,7 +2092,7 @@ private:
         bool operator!= (const Tile& o) const   { return ! (*this == o); }
     };
 
-    static constexpr int numTiles = 9;
+    static constexpr int numTiles = 10;
 
     Ui& ui;
     LoudnessMeter& meter;

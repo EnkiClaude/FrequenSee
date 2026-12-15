@@ -17,7 +17,7 @@ enum Setting
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold, sRefMatch,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
-    sWaveColour, sScopeTime, sVuRef,
+    sWaveColour, sScopeTime, sVuRef, sLowFreq,
     sShowSpectrum, sShowField, sShowWaveform, sShowScope, sShowSpectrogram, sShowVu,
     sShowHistory, sShowLevels, sShowStats,
     sPopTop,
@@ -83,7 +83,11 @@ public:
     std::atomic<double> analysisRate { 48000.0 };
     std::atomic<int> stateVersion { 0 };   // bumped when a host restores state
     int editorWidth = 1040, editorHeight = 640;
-    af::PanelLayout layout = af::PanelLayout::defaults();   // message thread only
+    /** Guards layout, reference, editor size and pop-out positions: hosts
+        may save or restore state from a thread other than the message thread. */
+    juce::CriticalSection stateLock;
+
+    af::PanelLayout layout = af::PanelLayout::defaults();
 
     /** The views and their pop-out windows. Lives while the editor or any
         pop-out window is open, so pop-outs outlast the plugin window. */
@@ -93,6 +97,8 @@ public:
 
     /** Captured reference spectrum, saved with the project (message thread only). */
     std::vector<float> reference;
+    juce::String referenceName;
+    float referenceLufs = -120.0f;
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;

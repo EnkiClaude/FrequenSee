@@ -13,7 +13,8 @@ inline const char* panel (int index)
     static const char* const tips[] = {
         // spectrum
         "Spectrum: level across frequency, bass on the left. Hover for the frequency, musical note "
-        "and level. The faint line holds recent peaks; a dashed line is your reference (REF).",
+        "and level. The faint line holds recent peaks. With a reference loaded (REF), the dashed line is "
+        "its average spectrum and the amber line is this track's average, measured the same way.",
         // loudness history
         "Loudness history: the last two minutes of short-term loudness (bold) and momentary "
         "loudness (faint). The dashed line is your loudness target.",
@@ -67,6 +68,9 @@ inline const char* readout (int index)
         "0 parts of the mix cancel when played in mono (phones, clubs, mono speakers).",
         "Width: how much of the energy is in the side (L minus R) signal. 0% is mono; 30-50% is very "
         "wide. Below it: whether the mix leans left or right.",
+        "Low end: correlation of everything below the mono-check frequency (120 Hz by default). Bass "
+        "and kick should usually be mono: +0.9 or more is fine, lower means wide or phasey lows that "
+        "lose power on club systems, mono speakers and vinyl.",
     };
     return tips[index];
 }
@@ -84,7 +88,7 @@ inline const char* setting (const char* id)
         { "channels",     "Analyse the stereo sum, left and right separately, or mid (centre) and side (stereo) separately." },
         { "speed",        "How quickly the spectrum falls back after a peak." },
         { "smooth",       "Averages neighbouring frequencies for a cleaner curve." },
-        { "tilt",         "Tilts the display so pink noise looks flat; 4.5 dB/oct makes a typical balanced mix look roughly flat." },
+        { "tilt",         "Tilts the display up towards the highs, as most analysers do. 4.5 dB/oct is the common mixing convention: a typical balanced mix then looks roughly level." },
         { "range",        "How many dB the spectrum shows from top to bottom." },
         { "peakhold",     "Shows recent peaks as a faint line above the spectrum." },
         { "refmatch",     "Matched shifts the reference to this track's level, so you compare tone instead of volume." },
@@ -95,6 +99,7 @@ inline const char* setting (const char* id)
         { "wavecolour",   "Colour the waveform by frequency content, or with the theme colours." },
         { "scopetime",    "How much time the oscilloscope shows across its width." },
         { "vuref",        "The digital level that reads 0 VU. -18 dBFS is the common studio standard." },
+        { "lowfreq",      "Upper edge of the low-end mono check. 120 Hz suits most music; use 80 Hz for wide sub-heavy styles, 150-200 Hz for club and vinyl masters." },
         { "poptop",       "Keep popped-out panels above other windows, including your DAW." },
     };
     for (const auto& t : tips)
@@ -114,5 +119,6 @@ inline constexpr const char* resetButton  = "Restart the loudness measurement, m
 inline constexpr const char* freezeButton = "Freeze the displays to study them. Loudness keeps measuring.";
 inline constexpr const char* settingsBtn  = "All settings: appearance, analysis, meters, panels.";
 inline constexpr const char* resetLayout  = "Put every panel back where it started.";
+inline constexpr const char* layoutButton = "Layouts: switch between ready-made arrangements (mixing, mastering, minimal, meters) or save your own. Saved layouts are available in every project.";
 
 } // namespace af::help

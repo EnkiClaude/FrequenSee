@@ -31,6 +31,7 @@ will cancel in mono?". Drag to orbit, double-click to reset.
 | PLR | Peak-to-loudness ratio (true peak minus integrated) |
 | PSR | Peak-to-short-term ratio: how squashed the last three seconds are |
 | Correlation / Width | Phase correlation, side-to-total energy and left / right balance |
+| Low end | Correlation below 120 Hz (80 / 150 / 200 Hz in Settings): mono, wide or out of phase. Also shown as a badge on the stereo field |
 
 Plus L / R true-peak bars and two minutes of loudness history against the target line.
 
@@ -59,9 +60,14 @@ peak, overs, PLR and maxima as text, ready to paste into notes or an email to a 
 
 **Reference spectrum** – compare your track's tonal balance against another one:
 
-1. Put FrequenSee on the reference track, play it for a while, then click **REF** in the top bar
-   and choose **Capture this track's average**. This captures the long-term average spectrum,
-   not a single moment.
+1. **Drop an audio file** (WAV, AIFF, FLAC, OGG, MP3, or M4A on macOS) anywhere on the FrequenSee
+   window, or choose **REF → Load reference file…**. It is analysed in the background with
+   the same measurements the plugin uses live, so it lines up exactly, and its integrated
+   loudness is shown next to the curve.
+
+   Or capture a track instead: put FrequenSee on the reference track, play it for a while,
+   then choose **REF → Capture this track's average**. This captures the long-term average
+   spectrum, not a single moment.
 2. Every FrequenSee in the session now shows it as a dashed line, for example the one on your
    master. Hovering the spectrum shows how many dB you are above or below it at that frequency.
 3. **Match level** (on by default) shifts the reference to your track's level, so a louder
@@ -78,12 +84,21 @@ Settings → Appearance once you know your way around.
 
 ## Arranging the window
 
+**LAYOUT** in the top bar switches between ready-made arrangements: Default, Mixing (spectrum,
+spectrogram, stereo field, oscilloscope), Mastering (loudness first, readouts as a block, the
+waveform along the bottom), Minimal, Meters (VU, loudness history, readouts) and Everything.
+**Save current layout…** stores your own arrangement, with its panel switches, under a name;
+saved layouts are kept in your user folder and are available in every project.
+
+![Default, Mixing, Mastering, Minimal, Meters and Everything](docs/layouts-presets.png)
+
+
 - **Resize a panel:** drag the gap between two panels, sideways or up and down.
 - **Move a panel:** drag it by its top edge (a small grip appears) and drop it on the left,
   right, top or bottom half of another panel, or on the very top or bottom of the window to
   give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
 - **Show or hide a panel:** click its name in the top bar (SPEC, SGRAM, WAVE, SCOPE, FIELD,
-  HIST, VU, LEVELS, STATS); an underline marks the ones that are on. The same switches are
+  HIST, VU, PEAK, STATS); an underline marks the ones that are on. The same switches are
   in Settings → Panels, where **Reset layout** puts everything back.
 - **Pop a panel out:** hover its top edge and click the small window icon in its top-right
   corner. The panel moves into a floating window of its own that you can resize and put on

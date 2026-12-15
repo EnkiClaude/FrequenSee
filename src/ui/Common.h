@@ -84,6 +84,25 @@ public:
     juce::Colour accent { juce::Colours::white };
 };
 
+/** Verdict of the low-end mono check. */
+struct LowEnd
+{
+    enum State { mono, wide, outOfPhase };
+    bool present = false;          // enough low end to judge
+    float correlation = 1.0f;
+    State state = mono;
+
+    static LowEnd from (const SpectrumEngine& e)
+    {
+        LowEnd l;
+        l.present = e.lowLevelDb > -60.0f;
+        l.correlation = e.lowCorrelation;
+        l.state = e.lowCorrelation < -0.1f ? outOfPhase   // clearly negative, not rounding noise around 0
+                : (e.lowCorrelation >= 0.9f && e.lowSide < 0.06f ? mono : wide);
+        return l;
+    }
+};
+
 /** Everything the views share. Owned by the editor. */
 struct Ui
 {
@@ -103,6 +122,10 @@ struct Ui
     std::vector<float> reference;
     float referenceOffset = 0.0f;   // dB added when drawing it (level matching)
     bool  referenceMatched = false;
+    juce::String referenceName;     // file name, or "captured"
+    float referenceLufs = -120.0f;  // its integrated loudness, if known
+    juce::String referenceStatus;   // "analysing ..." or an error, shown in the spectrum
+    bool  referenceStatusIsError = false;
 };
 
 inline juce::Font uiFont (float height, bool bold = false)
