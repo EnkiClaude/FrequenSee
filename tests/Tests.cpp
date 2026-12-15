@@ -265,6 +265,25 @@ bool writeWav (const juce::File& file, double seconds, Gen&& gen)
     return true;
 }
 
+void runStreamingChecks()
+{
+    const auto& services = af::streamingServices();
+    auto gain = [&] (const char* name, float lufs, float tp)
+    {
+        for (const auto& s : services)
+            if (juce::String (s.name) == name)
+                return (double) s.gainFor (lufs, tp);
+        return 999.0;
+    };
+    // Spotify's own example: a -20 LUFS track peaking at -5 dBTP is raised only to -16 LUFS
+    check ("Spotify: -20 LUFS, -5 dBTP is raised by (dB)", gain ("Spotify", -20.0f, -5.0f), 4.0, 0.01);
+    check ("Spotify: -8 LUFS is turned down by (dB)", gain ("Spotify", -8.0f, -0.5f), -6.0, 0.01);
+    check ("Spotify Loud: -20 LUFS raised regardless of peak (dB)", gain ("Spotify Loud", -20.0f, -5.0f), 9.0, 0.01);
+    check ("YouTube: quiet track left alone (dB)", gain ("YouTube", -20.0f, -5.0f), 0.0, 0.01);
+    check ("YouTube: -9 LUFS turned down (dB)", gain ("YouTube", -9.0f, -0.3f), -5.0, 0.01);
+    check ("Apple Music: -9 LUFS turned down (dB)", gain ("Apple Music", -9.0f, -0.3f), -7.0, 0.01);
+}
+
 void runLayoutPresetChecks()
 {
     const auto& presets = af::builtInLayouts();
@@ -537,6 +556,50 @@ bool renderSnapshot (const juce::StringArray& args)
             view->getWorkspace().applyLayout (af::builtInLayouts()[(size_t) (scenario - 10)]);
             std::printf ("layout: %s\n", af::builtInLayouts()[(size_t) (scenario - 10)].name.toRawUTF8());
         }
+        else if (scenario == 9)
+        {
+            // New panels, whole-song history, and LISTEN at Spotify's level.
+            for (auto setting : { af::sShowStreaming, af::sShowGonio, af::sShowPhase })
+                processor.setSetting (setting, 1);
+            processor.setSetting (af::sShowSpectrogram, 0);
+            processor.setSetting (af::sShowWaveform, 0);
+            processor.setSetting (af::sHistorySpan, 3);
+            auto& ws = view->getWorkspace();
+            ws.applySettings();
+
+            // 30 s more, with a loud stretch in the middle that goes over -1 dBTP
+            for (int b = 0; b < 3000; ++b)
+            {
+                const float boost = (b > 1200 && b < 1800) ? 2.2f : 1.0f;
+                for (int k = 0; k < 480; ++k)
+                {
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                    buffer.getWritePointer (0)[k] *= boost;
+                    buffer.getWritePointer (1)[k] *= boost;
+                }
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+
+            auto* streaming = dynamic_cast<af::StreamingView*> (&ws.panel (af::pStreaming));
+            streaming->toggleListen (0);   // Spotify
+            const float expected = af::streamingServices()[0].gainFor (processor.meter.integrated.load(), processor.meter.truePeakMax.load());
+            for (int b = 0; b < 20; ++b)   // let the gain ramp settle
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                juce::AudioBuffer<float> dry (buffer);
+                processor.processBlock (buffer, midi);
+                if (b == 19)
+                {
+                    const double ratio = 20.0 * std::log10 (buffer.getRMSLevel (0, 0, 480) / dry.getRMSLevel (0, 0, 480));
+                    std::printf ("listen at Spotify: output changed by %.2f dB (expected %.2f)\n", ratio, expected);
+                }
+                view->advanceFrame (0.01f);
+            }
+            std::printf ("integrated %.1f LUFS, true peak %.1f dBTP, overs %u\n", processor.meter.integrated.load(),
+                         processor.meter.truePeakMax.load(), processor.meter.overs.load());
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);
@@ -628,6 +691,7 @@ int main (int argc, char* argv[])
     runLowEndChecks();
     runReferenceFileChecks();
     runLayoutPresetChecks();
+    runStreamingChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

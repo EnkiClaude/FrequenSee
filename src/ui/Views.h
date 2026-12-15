@@ -3,6 +3,7 @@
 #include "Common.h"
 #include "../dsp/LoudnessMeter.h"
 #include "../dsp/WaveformHistory.h"
+#include "../dsp/Audition.h"
 #include "Help.h"
 #include "../Layout.h"
 
@@ -1287,9 +1288,12 @@ public:
     void refresh()
     {
         const auto count = meter.historyCount.load (std::memory_order_acquire);
-        if (count != shownCount)
+        const auto start = meter.historyStart.load (std::memory_order_relaxed);
+        if (count != shownCount || start != shownStart || ui.historySpan != shownSpan)
         {
             shownCount = count;
+            shownStart = start;
+            shownSpan = ui.historySpan;
             repaint();
         }
     }
@@ -1315,9 +1319,25 @@ public:
                         juce::Justification::centredRight, false);
         }
 
-        g.setColour (t.dim);
-        g.setFont (capsFont());
-        drawCornerNote (g, panel, t, "2 MIN");
+        // Which entries to show, and over how wide a span.
+        constexpr int n = LoudnessMeter::historySize;
+        const bool whole = ui.historySpan == 3;
+        const int64_t count = (int64_t) shownCount;
+        int64_t first, span;
+        if (whole)
+        {
+            first = juce::jmax ((int64_t) shownStart, count - n);
+            span = juce::jmax ((int64_t) 1, count - first);
+        }
+        else
+        {
+            span = std::array<int64_t, 3> { 600, 1200, 3000 }[(size_t) juce::jlimit (0, 2, ui.historySpan)];
+            first = count - span;
+        }
+        first = juce::jmax (first, count - n);
+
+        drawCornerNote (g, panel, t, whole ? "WHOLE SONG  " + timeText (span) + ((int64_t) shownStart < count - n ? " (LAST 30 MIN)" : "")
+                                           : std::array<const char*, 3> { "1 MIN", "2 MIN", "5 MIN" }[(size_t) juce::jlimit (0, 2, ui.historySpan)]);
 
         // target
         const float ty = yFor (ui.targetLufs);
@@ -1328,43 +1348,105 @@ public:
         juce::Graphics::ScopedSaveState clip (g);
         g.reduceClipRegion (plot.expanded (0.0f, 2.0f).toNearestInt());
 
-        buildLine (meter.historyM, plot, yFor);
+        // Reduce to one value per pixel column: the loudest entry in each.
+        const int columns = juce::jmax (2, (int) plot.getWidth());
+        colM.assign ((size_t) columns, LoudnessMeter::silence);
+        colS.assign ((size_t) columns, LoudnessMeter::silence);
+        colOver.assign ((size_t) columns, false);
+        int64_t loudestEntry = -1;
+        float loudest = -1000.0f;
+
+        for (int64_t e = juce::jmax ((int64_t) 0, juce::jmax (first, count - span)); e < count; ++e)
+        {
+            const auto idx = (size_t) (e % n);
+            const int c = juce::jlimit (0, columns - 1, (int) ((e - (count - span)) * columns / span));
+            const float m = meter.historyM[idx].load (std::memory_order_relaxed);
+            const float sTerm = meter.historyS[idx].load (std::memory_order_relaxed);
+            colM[(size_t) c] = juce::jmax (colM[(size_t) c], m);
+            colS[(size_t) c] = juce::jmax (colS[(size_t) c], sTerm);
+            if (meter.historyP[idx].load (std::memory_order_relaxed) > -1.0f)
+                colOver[(size_t) c] = true;
+            if (whole && sTerm > loudest && e - (int64_t) shownStart >= 30)   // short-term needs 3 s to settle
+            {
+                loudest = sTerm;
+                loudestEntry = e;
+            }
+        }
+
+        auto columnX = [&] (int c) { return plot.getX() + plot.getWidth() * ((float) c + 0.5f) / (float) columns; };
+
+        buildLine (colM, plot, columnX, yFor);
         g.setColour (t.b.withAlpha (0.45f));
         g.strokePath (line, juce::PathStrokeType (1.0f));
 
-        buildLine (meter.historyS, plot, yFor);
+        buildLine (colS, plot, columnX, yFor);
         if (! line.isEmpty())
         {
             g.setGradientFill (juce::ColourGradient (t.a, plot.getX(), 0.0f, t.b, plot.getRight(), 0.0f, false));
             g.strokePath (line, juce::PathStrokeType (1.6f, juce::PathStrokeType::beveled));
         }
+
+        // true-peak overs (above -1 dBTP) as red ticks along the top
+        g.setColour (t.hot);
+        for (int c = 0; c < columns; ++c)
+            if (colOver[(size_t) c])
+                g.fillRect (columnX (c) - 0.75f, plot.getY(), 1.5f, 6.0f);
+
+        if (whole)
+        {
+            // integrated loudness of the whole song
+            const float integrated = meter.integrated.load (std::memory_order_relaxed);
+            if (integrated > -70.0f)
+            {
+                const float iy = yFor (integrated);
+                const float dots[] = { 1.5f, 3.0f };
+                g.setColour (t.text.withAlpha (0.6f));
+                g.drawDashedLine ({ plot.getX(), iy, plot.getRight(), iy }, dots, 2, 1.0f);
+                g.setFont (capsFont (9.0f));
+                g.drawText ("INTEGRATED " + juce::String (integrated, 1), juce::Rectangle<float> (plot.getX() + 6.0f, iy + 2.0f, 160.0f, 11.0f),
+                            juce::Justification::centredLeft, false);
+            }
+
+            // the loudest 3 seconds
+            if (loudestEntry >= 0)
+            {
+                const int c = juce::jlimit (0, columns - 1, (int) ((loudestEntry - (count - span)) * columns / span));
+                const juce::Point<float> p (columnX (c), yFor (loudest));
+                g.setColour (t.text);
+                g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre (p));
+                g.setFont (capsFont (9.0f));
+                const auto label = "LOUDEST " + juce::String (loudest, 1) + " AT " + timeText (loudestEntry - (int64_t) shownStart);
+                auto box = juce::Rectangle<float> (170.0f, 11.0f).withPosition (p.x + 6.0f, p.y - 15.0f);
+                if (box.getRight() > plot.getRight())
+                    box.setX (p.x - 6.0f - box.getWidth());
+                g.drawText (label, box, box.getX() < p.x ? juce::Justification::centredRight : juce::Justification::centredLeft, false);
+            }
+        }
     }
 
 private:
-    template <typename YFor>
-    void buildLine (const std::array<std::atomic<float>, LoudnessMeter::historySize>& data,
-                    juce::Rectangle<float> plot, YFor&& yFor)
+    /** 100 ms entries as m:ss. */
+    static juce::String timeText (int64_t entries)
     {
-        constexpr int n = LoudnessMeter::historySize;
+        const int seconds = (int) (entries / 10);
+        return juce::String (seconds / 60) + ":" + juce::String (seconds % 60).paddedLeft ('0', 2);
+    }
+
+    template <typename XFor, typename YFor>
+    void buildLine (const std::vector<float>& values, juce::Rectangle<float>, XFor&& xFor, YFor&& yFor)
+    {
         line.clear();
         bool open = false;
-
-        for (int i = 0; i < n; ++i)
+        for (int c = 0; c < (int) values.size(); ++c)
         {
-            const int64_t entry = (int64_t) shownCount - n + i;
-            if (entry < 0)
-                continue;
-
-            const float v = data[(size_t) (entry % n)].load (std::memory_order_relaxed);
+            const float v = values[(size_t) c];
             if (v < -60.0f)
             {
                 open = false;
                 continue;
             }
-
-            const float x = plot.getX() + plot.getWidth() * (float) i / (float) (n - 1);
-            if (open) line.lineTo (x, yFor (v));
-            else      line.startNewSubPath (x, yFor (v));
+            if (open) line.lineTo (xFor (c), yFor (v));
+            else      line.startNewSubPath (xFor (c), yFor (v));
             open = true;
         }
     }
@@ -1372,7 +1454,10 @@ private:
     Ui& ui;
     LoudnessMeter& meter;
     juce::Path line;
-    uint32_t shownCount = 0;
+    std::vector<float> colM, colS;
+    std::vector<bool> colOver;
+    uint32_t shownCount = 0, shownStart = 0;
+    int shownSpan = -1;
 };
 
 //==============================================================================
@@ -1861,6 +1946,448 @@ private:
     juce::Image face;
     float faceScale = 0.0f;
     float needle[2] = { -40.0f, -40.0f }, shown[2] = { -40.0f, -40.0f };
+};
+
+//==============================================================================
+/** How streaming services would play the track back, from its integrated
+    loudness and true peak. Values were checked in December 2026; services
+    change them, and most figures apart from Spotify's are not published. */
+struct StreamingService
+{
+    const char* name;
+    float target;          // LUFS
+    bool  turnsUp;         // also raises quiet tracks
+    float upPeakCap;       // when raising: stop where the true peak reaches this (dBTP); > 0 means no cap
+    bool  limiter;         // raises regardless and a limiter catches peaks above -1 dB
+    bool  approximate;     // not officially published
+
+    /** Gain the service applies, in dB. */
+    float gainFor (float integrated, float truePeak) const noexcept
+    {
+        float gain = target - integrated;
+        if (gain > 0.0f)
+        {
+            if (! turnsUp)
+                gain = 0.0f;
+            else if (upPeakCap <= 0.0f && truePeak > -100.0f)
+                gain = juce::jmax (0.0f, juce::jmin (gain, upPeakCap - truePeak));
+        }
+        return gain;
+    }
+};
+
+inline const std::array<StreamingService, 7>& streamingServices()
+{
+    static const std::array<StreamingService, 7> services {{
+        { "Spotify",         -14.0f, true,  -1.0f, false, false },
+        { "Spotify Loud",    -11.0f, true,   1.0f, true,  false },
+        { "Apple Music",     -16.0f, true,  -1.0f, false, true  },
+        { "YouTube",         -14.0f, false,  1.0f, false, false },
+        { "Tidal",           -14.0f, false,  1.0f, false, false },
+        { "Amazon Music",    -14.0f, false,  1.0f, false, true  },
+        { "Deezer",          -15.0f, false,  1.0f, false, true  },
+    }};
+    return services;
+}
+
+/** Normalisation preview: how much each service turns this track up or down,
+    and a LISTEN switch that plays it back at that level. */
+class StreamingView final : public juce::Component,
+                            public juce::TooltipClient
+{
+public:
+    StreamingView (Ui& u, LoudnessMeter& m, Audition& a) : ui (u), meter (m), audition (a)
+    {
+        setOpaque (true);
+    }
+
+    /** Called ~10 times a second: keeps the audition gain in step with the measurement. */
+    void refresh()
+    {
+        const float i = meter.integrated.load (std::memory_order_relaxed);
+        const float tp = meter.truePeakMax.load (std::memory_order_relaxed);
+        const int service = audition.service.load();
+        if (audition.on.load() && service >= 0 && i > -70.0f)
+            audition.gainDb.store (streamingServices()[(size_t) service].gainFor (i, tp));
+
+        if (! juce::approximatelyEqual (i, shownI) || ! juce::approximatelyEqual (tp, shownTp) || service != shownService)
+        {
+            shownI = i;
+            shownTp = tp;
+            shownService = service;
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "STREAMING");
+
+        const bool measured = shownI > -70.0f;
+        drawCornerNote (g, panel, t, measured ? "YOUR TRACK " + juce::String (shownI, 1) + " LUFS  " + juce::String (shownTp, 1) + " DBTP"
+                                              : "PLAY THE TRACK TO MEASURE IT");
+
+        auto area = panel.reduced (12.0f, 0.0f).withTrimmedTop (28.0f).withTrimmedBottom (20.0f);
+        const auto& services = streamingServices();
+        const float rowH = juce::jlimit (16.0f, 30.0f, area.getHeight() / (float) services.size());
+        const bool narrow = area.getWidth() < 360.0f;
+        rows.clear();
+
+        for (int s = 0; s < (int) services.size(); ++s)
+        {
+            const auto& svc = services[(size_t) s];
+            auto row = area.removeFromTop (rowH);
+            rows.push_back (row);
+            const bool listening = audition.on.load() && audition.service.load() == s;
+
+            if (listening)
+            {
+                g.setColour (t.a.withAlpha (0.12f));
+                g.fillRoundedRectangle (row.reduced (-4.0f, 1.0f), 5.0f);
+            }
+            else if (s == hovered)
+            {
+                g.setColour (t.text.withAlpha (0.05f));
+                g.fillRoundedRectangle (row.reduced (-4.0f, 1.0f), 5.0f);
+            }
+
+            const float fs = juce::jmin (12.5f, rowH * 0.6f);
+            g.setFont (uiFont (fs));
+            auto cells = row;
+            g.setColour (t.text);
+            g.drawText (juce::String (svc.name) + (svc.approximate ? juce::String::fromUTF8 (" \xe2\x89\x88") : juce::String()), cells.removeFromLeft (narrow ? 104.0f : 130.0f),
+                        juce::Justification::centredLeft, false);
+            g.setColour (t.dim);
+            g.drawText (juce::String (juce::roundToInt (svc.target)), cells.removeFromLeft (narrow ? 30.0f : 44.0f), juce::Justification::centredLeft, false);
+
+            auto listen = cells.removeFromRight (narrow ? 52.0f : 64.0f);
+            g.setFont (capsFont (9.5f));
+            g.setColour (listening ? t.a : (s == hovered ? t.text : t.dim));
+            g.drawText (listening ? "LISTENING" : "LISTEN", listen, juce::Justification::centredRight, false);
+
+            if (! measured)
+                continue;
+
+            const float gain = svc.gainFor (shownI, shownTp);
+            const bool limited = svc.limiter && shownTp + gain > -1.0f;
+            const bool capped = svc.turnsUp && ! svc.limiter && svc.target - shownI > 0.05f && gain < svc.target - shownI - 0.05f;
+
+            g.setFont (uiFont (fs, true));
+            g.setColour (std::abs (gain) < 0.05f ? t.text : (gain < 0.0f ? t.warn : t.a));
+            const auto gainText = std::abs (gain) < 0.05f ? juce::String ("0.0 dB") : (gain > 0.0f ? "+" : "") + juce::String (gain, 1) + " dB";
+            g.drawText (gainText, cells.removeFromLeft (narrow ? 64.0f : 76.0f), juce::Justification::centredLeft, false);
+
+            if (! narrow)
+            {
+                g.setFont (uiFont (juce::jmin (11.0f, fs)));
+                g.setColour (limited ? t.hot : t.dim);
+                const auto note = limited ? juce::String ("limiter will catch peaks")
+                                : capped  ? juce::String ("raise capped by peak")
+                                : gain < -0.05f ? juce::String ("turned down")
+                                : gain > 0.05f  ? juce::String ("turned up")
+                                : svc.target > shownI && ! svc.turnsUp ? juce::String ("quieter: left as is") : juce::String ("no change");
+                g.drawText (note, cells, juce::Justification::centredLeft, true);
+            }
+        }
+
+        g.setFont (uiFont (9.5f));
+        g.setColour (t.dim);
+        g.drawText (juce::String::fromUTF8 ("\xe2\x89\x88 reported, not officially published  \xc2\xb7  values as of Dec 2026"),
+                    panel.reduced (12.0f, 4.0f).removeFromBottom (14.0f), juce::Justification::centredLeft, true);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int r = rowAt (e.position);
+        if (r != hovered)
+        {
+            hovered = r;
+            setMouseCursor (r >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+    }
+
+    void mouseExit (const juce::MouseEvent&) override   { hovered = -1; repaint(); }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        const int r = rowAt (e.position);
+        if (r < 0)
+            return;
+        const bool same = audition.on.load() && audition.service.load() == r;
+        toggleListen (same ? -1 : r);
+    }
+
+    /** Plays the output at service `index`'s level, or normally with -1. */
+    void toggleListen (int index)
+    {
+        if (index < 0)
+        {
+            audition.on.store (false);
+            audition.service.store (-1);
+        }
+        else
+        {
+            audition.service.store (index);
+            const float i = meter.integrated.load(), tp = meter.truePeakMax.load();
+            audition.gainDb.store (i > -70.0f ? streamingServices()[(size_t) index].gainFor (i, tp) : 0.0f);
+            audition.on.store (true);
+        }
+        shownService = -2;
+        refresh();
+    }
+
+    juce::String getTooltip() override
+    {
+        if (! ui.tooltips)
+            return {};
+        const int r = rowAt (getMouseXYRelative().toFloat());
+        if (r < 0)
+            return help::panel (pStreaming);
+        const auto& svc = streamingServices()[(size_t) r];
+        juce::String tip;
+        tip << svc.name << ": plays at " << juce::String (juce::roundToInt (svc.target)) << " LUFS. ";
+        if (svc.limiter)
+            tip << "Quiet tracks are raised regardless of peaks and a limiter catches anything above -1 dB. ";
+        else if (svc.turnsUp)
+            tip << "Quiet tracks are raised too, but only until the true peak reaches -1 dBTP. ";
+        else
+            tip << "Loud tracks are turned down; quieter ones are left as they are. ";
+        if (svc.approximate)
+            tip << "The service does not publish these figures; they are as reported by engineers. ";
+        tip << "Click to hear your track at this level (the plugin's output changes while LISTENING).";
+        return tip;
+    }
+
+private:
+    int rowAt (juce::Point<float> p) const
+    {
+        for (int i = 0; i < (int) rows.size(); ++i)
+            if (rows[(size_t) i].expanded (4.0f, 0.0f).contains (p))
+                return i;
+        return -1;
+    }
+
+    Ui& ui;
+    LoudnessMeter& meter;
+    Audition& audition;
+    std::vector<juce::Rectangle<float>> rows;
+    float shownI = -200.0f, shownTp = -200.0f;
+    int shownService = -2, hovered = -1;
+};
+
+//==============================================================================
+/** Goniometer (vectorscope): every sample plotted with mid upwards and side
+    sideways, so mono is a vertical line, wide material a broad cloud and
+    out-of-phase content a horizontal one. Points fade over a few frames. */
+class GoniometerView final : public juce::Component,
+                             public juce::TooltipClient
+{
+public:
+    GoniometerView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)   { setOpaque (true); }
+
+    juce::String getTooltip() override         { return ui.tooltips ? help::panel (pGonio) : ""; }
+
+    /** Called once per analysis frame. */
+    void advance (float dt)
+    {
+        const int size = image.isNull() ? 0 : image.getWidth();
+        if (size <= 0)
+            return;
+
+        // fade what is there
+        const float keep = std::exp (-dt / 0.12f);
+        const auto fade = (juce::uint8) juce::jlimit (0, 255, juce::roundToInt (keep * 255.0f));
+        {
+            juce::Image::BitmapData data (image, juce::Image::BitmapData::readWrite);
+            for (int y = 0; y < size; ++y)
+            {
+                auto* row = data.getLinePointer (y);
+                for (int x = 0; x < size; ++x)
+                {
+                    auto* px = reinterpret_cast<juce::PixelARGB*> (row + x * data.pixelStride);
+                    px->multiplyAlpha (fade);
+                }
+            }
+        }
+
+        // plot the newest samples
+        constexpr int n = 1024;
+        ui.engine.copyLatest (l, r, n);
+        float peak = 1.0e-6f;   // largest mid or side excursion
+        for (int i = 0; i < n; ++i)
+            peak = juce::jmax (peak, std::abs (l[i] + r[i]) * 0.5f, std::abs (l[i] - r[i]) * 0.5f);
+        // gentle automatic gain, so quiet material still fills the display
+        const float wanted = juce::jlimit (1.0f, 30.0f, 1.0f / peak);
+        gain += (wanted - gain) * (wanted < gain ? 0.5f : 0.03f);
+
+        const float half = (float) size * 0.5f, scale = half * 0.92f * gain;
+        juce::Image::BitmapData data (image, juce::Image::BitmapData::readWrite);
+        const auto colour = juce::PixelARGB (255, ui.theme.a.getRed(), ui.theme.a.getGreen(), ui.theme.a.getBlue());
+        for (int i = 0; i < n; ++i)
+        {
+            const float mid = (l[i] + r[i]) * 0.5f, side = (l[i] - r[i]) * 0.5f;
+            const int x = juce::roundToInt (half - side * scale);   // left to the left
+            const int y = juce::roundToInt (half - mid * scale);
+            if (x >= 0 && y >= 0 && x < size && y < size)
+                *reinterpret_cast<juce::PixelARGB*> (data.getPixelPointer (x, y)) = colour;
+        }
+        repaint();
+    }
+
+    void resized() override
+    {
+        const int size = juce::jmax (8, (int) plotArea().getWidth());
+        image = juce::Image (juce::Image::ARGB, size, size, true);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "GONIOMETER");
+        const float corr = meter.correlation.load (std::memory_order_relaxed);
+        drawCornerNote (g, panel, t, "CORRELATION " + juce::String (corr >= 0.0f ? "+" : "") + juce::String (corr, 2));
+
+        const auto plot = plotArea();
+        const auto c = plot.getCentre();
+        const float half = plot.getWidth() * 0.5f;
+
+        // axes: L and R diagonals, M vertical, S horizontal
+        g.setColour (t.line.withAlpha (0.8f));
+        g.drawEllipse (plot.reduced (plot.getWidth() * 0.04f), 1.0f);
+        g.drawLine (c.x, plot.getY(), c.x, plot.getBottom(), 1.0f);
+        g.drawLine (plot.getX(), c.y, plot.getRight(), c.y, 1.0f);
+        g.setColour (t.line.withAlpha (0.45f));
+        g.drawLine (c.x - half * 0.68f, c.y - half * 0.68f, c.x + half * 0.68f, c.y + half * 0.68f, 1.0f);
+        g.drawLine (c.x + half * 0.68f, c.y - half * 0.68f, c.x - half * 0.68f, c.y + half * 0.68f, 1.0f);
+
+        g.setFont (capsFont (9.5f));
+        g.setColour (t.dim);
+        g.drawText ("M", juce::Rectangle<float> (20.0f, 12.0f).withCentre ({ c.x + 10.0f, plot.getY() + 8.0f }), juce::Justification::centred, false);
+        g.drawText ("L", juce::Rectangle<float> (20.0f, 12.0f).withCentre ({ c.x - half * 0.72f, c.y - half * 0.76f }), juce::Justification::centred, false);
+        g.drawText ("R", juce::Rectangle<float> (20.0f, 12.0f).withCentre ({ c.x + half * 0.72f, c.y - half * 0.76f }), juce::Justification::centred, false);
+        g.drawText ("S", juce::Rectangle<float> (20.0f, 12.0f).withCentre ({ plot.getRight() - 6.0f, c.y - 9.0f }), juce::Justification::centred, false);
+
+        if (! image.isNull())
+        {
+            if (ui.glow)
+            {
+                g.setOpacity (0.35f);
+                g.drawImage (image, plot.expanded (1.5f), juce::RectanglePlacement::stretchToFit);
+            }
+            g.setOpacity (1.0f);
+            g.drawImage (image, plot, juce::RectanglePlacement::stretchToFit);
+        }
+    }
+
+private:
+    juce::Rectangle<float> plotArea() const
+    {
+        const auto area = getLocalBounds().toFloat().reduced (4.0f).withTrimmedTop (28.0f).reduced (12.0f, 8.0f);
+        const float size = juce::jmax (8.0f, juce::jmin (area.getWidth(), area.getHeight()));
+        return juce::Rectangle<float> (size, size).withCentre (area.getCentre()).getSmallestIntegerContainer().toFloat();
+    }
+
+    Ui& ui;
+    LoudnessMeter& meter;
+    juce::Image image;
+    float l[1024] {}, r[1024] {};
+    float gain = 1.0f;
+};
+
+//==============================================================================
+/** Phase by frequency: correlation of each band, so you can see which part
+    of the spectrum is wide, mono or out of phase. Quiet bands are dimmed. */
+class PhaseBandsView final : public juce::Component,
+                             public juce::TooltipClient
+{
+public:
+    explicit PhaseBandsView (Ui& u) : ui (u)   { setOpaque (true); }
+
+    juce::String getTooltip() override
+    {
+        if (! ui.tooltips)
+            return {};
+        const int b = bandAt (getMouseXYRelative().toFloat());
+        if (b < 0)
+            return help::panel (pPhase);
+        const auto& e = ui.engine;
+        return juce::String (bandLow (b), 0) + " - " + juce::String (bandLow (b + 1), 0) + " Hz: correlation "
+             + (e.bandCorr[b] >= 0.0f ? "+" : "") + juce::String (e.bandCorr[b], 2)
+             + (e.bandLevel[b] < 0.05f ? " (very quiet)" : "");
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto& e = ui.engine;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "PHASE BY FREQUENCY");
+
+        const auto plot = plotArea();
+        const float zero = plot.getCentreY();
+        auto yFor = [&] (float corr) { return zero - corr * plot.getHeight() * 0.5f; };
+
+        g.setFont (uiFont (10.0f));
+        for (float v : { 1.0f, 0.5f, 0.0f, -0.5f, -1.0f })
+        {
+            g.setColour (t.line.withAlpha (juce::exactlyEqual (v, 0.0f) ? 1.0f : 0.5f));
+            g.drawHorizontalLine (juce::roundToInt (yFor (v)), plot.getX(), plot.getRight());
+            g.setColour (t.dim);
+            g.drawText ((v > 0.0f ? "+" : "") + juce::String (v, 1), juce::Rectangle<float> (panel.getX(), yFor (v) - 6.0f, 30.0f, 12.0f),
+                        juce::Justification::centredRight, false);
+        }
+        for (auto [hz, text] : { std::pair<float, const char*> { 100.0f, "100" }, { 1000.0f, "1k" }, { 10000.0f, "10k" } })
+        {
+            const float x = xFor (plot, hz);
+            g.setColour (t.line.withAlpha (0.5f));
+            g.drawVerticalLine (juce::roundToInt (x), plot.getY(), plot.getBottom());
+            g.setColour (t.dim);
+            g.drawText (text, juce::Rectangle<float> (40.0f, 12.0f).withCentre ({ x, plot.getBottom() + 9.0f }), juce::Justification::centred, false);
+        }
+
+        constexpr int bands = SpectrumEngine::numBands;
+        for (int b = 0; b < bands; ++b)
+        {
+            const float x0 = xFor (plot, bandLow (b)), x1 = xFor (plot, bandLow (b + 1));
+            const float corr = e.bandCorr[b], level = e.bandLevel[b];
+            if (level <= 0.0f)
+                continue;
+            const auto colour = corr < 0.0f ? t.hot : (corr < 0.5f ? t.warn : t.a);
+            const float y = yFor (corr);
+            g.setColour (colour.withAlpha (0.25f + 0.7f * juce::jmin (1.0f, level * 1.4f)));
+            g.fillRect (juce::Rectangle<float> (x0 + 1.0f, juce::jmin (y, zero), juce::jmax (1.0f, x1 - x0 - 2.0f), std::abs (y - zero)).withHeight (juce::jmax (1.5f, std::abs (y - zero))));
+        }
+    }
+
+private:
+    juce::Rectangle<float> plotArea() const
+    {
+        return getLocalBounds().toFloat().reduced (4.0f).withTrimmedLeft (38.0f).withTrimmedRight (12.0f)
+                                         .withTrimmedTop (28.0f).withTrimmedBottom (20.0f);
+    }
+
+    /** Lower edge of band b; the bands span 30 Hz to 18 kHz evenly in log frequency. */
+    static float bandLow (int b)    { return 30.0f * std::pow (600.0f, (float) b / (float) SpectrumEngine::numBands); }
+
+    static float xFor (juce::Rectangle<float> plot, float hz)
+    {
+        return plot.getX() + plot.getWidth() * std::log (hz / 30.0f) / std::log (600.0f);
+    }
+
+    int bandAt (juce::Point<float> p) const
+    {
+        const auto plot = plotArea();
+        if (! plot.contains (p))
+            return -1;
+        return juce::jlimit (0, SpectrumEngine::numBands - 1,
+                             (int) ((p.x - plot.getX()) / plot.getWidth() * (float) SpectrumEngine::numBands));
+    }
+
+    Ui& ui;
 };
 
 //==============================================================================

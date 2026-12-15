@@ -4,6 +4,7 @@
 #include "dsp/LoudnessMeter.h"
 #include "dsp/SpectrumEngine.h"
 #include "dsp/WaveformHistory.h"
+#include "dsp/Audition.h"
 #include "Layout.h"
 
 namespace af
@@ -17,9 +18,9 @@ enum Setting
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold, sRefMatch,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
-    sWaveColour, sScopeTime, sVuRef, sLowFreq,
+    sWaveColour, sScopeTime, sVuRef, sLowFreq, sHistorySpan,
     sShowSpectrum, sShowField, sShowWaveform, sShowScope, sShowSpectrogram, sShowVu,
-    sShowHistory, sShowLevels, sShowStats,
+    sShowHistory, sShowLevels, sShowStats, sShowStreaming, sShowGonio, sShowPhase,
     sPopTop,
     sCount
 };
@@ -78,6 +79,7 @@ public:
     af::LoudnessMeter meter;
     af::AnalysisFifo fifo;
     af::WaveformHistory waveform;
+    af::Audition audition;   // normalisation preview: never saved, off whenever no window is open
 
     std::atomic<bool> editorOpen { false };
     std::atomic<double> analysisRate { 48000.0 };
@@ -102,6 +104,7 @@ public:
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;
+    juce::SmoothedValue<float> auditionGain { 1.0f };
 
     std::array<std::atomic<int>, af::sCount> settings;
     bool wasPlaying = false;
