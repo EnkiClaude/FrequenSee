@@ -572,6 +572,40 @@ void runReferenceFileChecks()
         processor.reset();
         refFile.deleteFile();
     }
+
+    // A/B follows the song position: tone for the first 3 s of the file, silence after
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 6.0, [amp] (int64_t n, float& l, float& r) { l = r = n < (int64_t) (3.0 * fs) ? (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)) : 0.0f; });
+        auto player = std::make_unique<af::ReferencePlayer>();
+        player->prepare (fs, 480);
+        player->load (refFile);
+        float l[480], r[480];
+        float* out[2] = { l, r };
+        auto levelAt = [&] (double startSeconds)
+        {
+            double rms = 0.0;
+            for (int b = 0; b < 60; ++b)
+            {
+                std::fill (l, l + 480, 0.0f);
+                std::fill (r, r + 480, 0.0f);
+                player->render (out, 480, 1.0f, 1.0f, startSeconds + b * 0.01);
+                if (b >= 40)
+                {
+                    double sum = 0.0;
+                    for (float v : l) sum += (double) v * v;
+                    rms += std::sqrt (sum / 480.0) / 20.0;
+                }
+                juce::Thread::sleep (2);
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms));
+        };
+        check ("A/B follows the song: at 1 s the tone plays (dBFS RMS)", levelAt (1.0), -26.0, 0.3);
+        check ("A/B follows the song: at 4 s it is silent (dBFS RMS)", juce::jmax (-100.0, levelAt (4.0)), -100.0, 1.0);
+        check ("A/B follows the song: at 7 s it has looped to 1 s (dBFS RMS)", levelAt (7.0), -26.0, 0.3);
+        player.reset();
+        refFile.deleteFile();
+    }
 }
 
 /** A busy, deliberately "mix-like" test signal for the snapshot. */
