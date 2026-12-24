@@ -229,6 +229,8 @@ public:
     std::array<std::atomic<float>, historySize> historyM {};
     std::array<std::atomic<float>, historySize> historyS {};
     std::array<std::atomic<float>, historySize> historyP {};   // true-peak maximum of each 100 ms, dBTP
+    std::array<std::atomic<float>, historySize> historyC {};   // stereo correlation at each 100 ms; 2 = silent or mono
+    std::array<std::atomic<uint8_t>, historySize> historyClip {};   // 1 if a clipped passage began in that 100 ms
     std::atomic<uint32_t> historyCount { 0 };
     std::atomic<uint32_t> historyStart { 0 };   // historyCount at the last reset: where the "whole song" begins
 
@@ -467,6 +469,10 @@ private:
         historyM[count % historySize].store (lm, std::memory_order_relaxed);
         historyS[count % historySize].store (ls, std::memory_order_relaxed);
         historyP[count % historySize].store (toDb (hopPeaks[(size_t) ((hopIndex - 1 + numHops) % numHops)]), std::memory_order_relaxed);
+        historyC[count % historySize].store (numCh > 1 && smLL + smRR > 2.0e-5 ? correlation.load (std::memory_order_relaxed) : 2.0f,
+                                             std::memory_order_relaxed);
+        historyClip[count % historySize].store (hopClipped ? 1 : 0, std::memory_order_relaxed);
+        hopClipped = false;
         historyCount.store (count + 1, std::memory_order_release);
 
         if (hopsDone >= 4 && lm > gateFloor)
@@ -576,6 +582,7 @@ private:
         totLL = totRR = totLR = 0.0;
         measuredSamples = 0;
         clipState = {};
+        hopClipped = false;
         clips.store (0);
         samplePeakMax.store (silence); samplePeakShort.store (silence); rmsShort.store (silence);
         dcOffset.store (0.0f);
@@ -666,7 +673,10 @@ private:
             }
         }
         if (found > 0)
+        {
             clips.fetch_add (found, std::memory_order_relaxed);
+            hopClipped = true;
+        }
     }
 
     std::array<double, numSubs> rawSubs {};
@@ -676,6 +686,7 @@ private:
     double totLL = 0.0, totRR = 0.0, totLR = 0.0;
     float hopSamplePeak = 0.0f, blockSamplePeak = 0.0f, spMaxLin = 0.0f;
     uint64_t measuredSamples = 0;
+    bool hopClipped = false;
     ClipState clipState;
 
     std::atomic<bool> resetFlag { false };

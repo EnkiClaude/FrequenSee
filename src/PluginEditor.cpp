@@ -822,6 +822,8 @@ juce::String Workspace::fullReport() const
       << "Measured         " << juce::String (ui.assessment.input.seconds, 1) << " s\n\n";
 
     r << exporting::checksText (ui.assessment.results, ui.checkProfile);
+    if (! ui.assessment.moments.empty())
+        r << "\n" << exporting::momentsText (ui.assessment.moments);
 
     const auto& a = ui.assessment;
     if (a.hasLevels)
@@ -990,6 +992,7 @@ void Workspace::updateAssessment()
         in.tonalIsReference = a.targetIsReference;
     }
 
+    a.moments = exporting::findMoments (m);
     auto results = checks::evaluate (in, ui.checkProfile);
     bool changed = results.size() != a.results.size();
     for (size_t i = 0; ! changed && i < results.size(); ++i)

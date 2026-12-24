@@ -148,6 +148,7 @@ struct Ui
         juce::String targetName;
         checks::Input input;
         std::vector<checks::Result> results;
+        std::vector<exporting::Moment> moments;   // overs, clips, phase problems, loudest part
         int version = 0;            // bumped when anything shown changed
     } assessment;
 };

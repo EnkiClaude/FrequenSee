@@ -2852,7 +2852,19 @@ public:
             if (rows[i].contains (p))
             {
                 const auto& r = ui.assessment.results[i];
-                return r.name + ": " + explain (r.name) + (r.status == checks::notYet ? juce::String() : "\n\nNow: " + r.value + ", " + r.advice + ".");
+                auto tip = r.name + ": " + explain (r.name) + (r.status == checks::notYet ? juce::String() : "\n\nNow: " + r.value + ", " + r.advice + ".");
+                const auto& moments = ui.assessment.moments;
+                auto when = [&] (exporting::Moment::Kind kind, const char* what)
+                {
+                    const auto list = exporting::momentsList (moments, kind);
+                    if (list.isNotEmpty())
+                        tip << "\n" << what << " " << list << " (time since reset).";
+                };
+                if (r.name == "True peak")          when (exporting::Moment::over, "Over -1 dBTP at");
+                if (r.name == "Clipping")           when (exporting::Moment::clip, "Clipped at");
+                if (r.name == "Mono compatibility") when (exporting::Moment::phase, "Out of phase at");
+                if (r.name == "Loudness")           when (exporting::Moment::loudest, "Loudest 3 seconds at");
+                return tip;
             }
         return help::panel (pChecks);
     }

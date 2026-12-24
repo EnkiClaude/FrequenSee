@@ -83,6 +83,10 @@ corner caption, or Settings → Checks) sets the limits used: a mix going to mas
 -3 dBTP), a streaming master (target ±1 LU, -1 dBTP), a loud club master or broadcast delivery
 (EBU R128, ±0.5 LU).
 
+Hover a check for when things happened: the times of overs, clips, stretches out of phase and
+the loudest 3 seconds (since reset), so you know where to listen. The exported report lists the
+same moments.
+
 **Dynamics** – a histogram of PSR (true peak of the last 3 s minus short-term loudness) over
 the whole song, so you can see at a glance how much of a track is squashed, plus crest factor,
 PLR, sample peak, RMS, DC offset and a clip counter (passages of three or more samples at full

@@ -261,6 +261,30 @@ void runDetailChecks()
         check ("timeline CSV: short-term of a -20 dBFS 997 Hz tone", last[2].getDoubleValue(), -20.0, 0.1);
     }
 
+    {   // moments: an over, a clipped burst and an out-of-phase stretch, found at the right times
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        auto quiet = sineGen (440.0, 0.1);
+        feed (m, 10.0, n, quiet);
+        feed (m, 1.0, n, sineGen (440.0, 0.95));                                            // 10-11 s: over -1 dBTP
+        feed (m, 9.0, n, quiet);
+        feed (m, 0.5, n, [] (int64_t i, float& l, float& r) { l = r = (float) juce::jlimit (-1.0, 1.0, 1.5 * std::sin (twoPi * 100.0 * (double) i / fs)); });   // 20 s: clips
+        feed (m, 9.5, n, quiet);
+        feed (m, 3.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.1 * std::sin (twoPi * 440.0 * (double) i / fs)); r = -l; });   // 30-33 s
+        feed (m, 3.0, n, quiet);
+        const auto moments = af::exporting::findMoments (m);
+        auto startOf = [&] (af::exporting::Moment::Kind kind)
+        {
+            for (const auto& x : moments)
+                if (x.kind == kind)
+                    return x.start;
+            return -1.0;
+        };
+        check ("moments: over starts at (s)", startOf (af::exporting::Moment::over), 10.0, 0.2);
+        check ("moments: clipping starts at (s)", startOf (af::exporting::Moment::clip), 20.0, 0.2);
+        check ("moments: out of phase from (s)", startOf (af::exporting::Moment::phase), 30.0, 0.5);
+        std::printf ("%s", af::exporting::momentsText (moments).toRawUTF8());
+    }
+
     // mastering checks
     {
         af::checks::Input in;
