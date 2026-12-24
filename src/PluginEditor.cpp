@@ -624,6 +624,8 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     stats.onReset = [this] { resetMeasurement(); };
     stats.onFullReport = [this] { return fullReport(); };
     stats.onExport = [this] (int what) { exportFile (what); };
+    tonalView.onSoloBand = [this] (int band) { toggleBandSolo (band); };
+    compare.onSoloBand = [this] (int band) { toggleBandSolo (band); };
     checks.onProfile = [this] (int profile)
     {
         processor.setSetting (sCheckProfile, profile);
@@ -932,6 +934,63 @@ void Workspace::toggleReferenceListen()
         editor->resized();
 }
 
+void Workspace::setMonitor (int mode, int band)
+{
+    processor.monitor.mode.store (juce::jlimit (0, Monitor::numModes - 1, mode));
+    processor.monitor.band.store (juce::jlimit (-1, SpectrumEngine::profileBands - 1, band));
+    ui.soloBand = processor.monitor.band.load();
+    tonalView.repaint();
+    compare.repaint();
+    if (editor != nullptr)
+        editor->resized();
+}
+
+void Workspace::toggleBandSolo (int band)
+{
+    setMonitor (processor.monitor.mode.load(), processor.monitor.band.load() == band ? -1 : band);
+}
+
+juce::String Workspace::monitorLabel() const
+{
+    static const char* modes[] = { "", "MONO", "SIDE", "LEFT", "RIGHT" };
+    const int mode = processor.monitor.mode.load(), band = processor.monitor.band.load();
+    juce::StringArray parts;
+    if (mode > 0)
+        parts.add (modes[mode]);
+    if (band >= 0)
+        parts.add (tonal::bands()[(size_t) band].shortName);
+    return parts.isEmpty() ? juce::String ("MONITOR") : parts.joinIntoString (" ");
+}
+
+void Workspace::showMonitorMenu (juce::Component& target)
+{
+    const int mode = processor.monitor.mode.load(), band = processor.monitor.band.load();
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeel);
+    menu.addSectionHeader ("Listen to");
+    for (int m = 0; m < Monitor::numModes; ++m)
+        menu.addItem (1 + m, Monitor::modeName (m), true, m == mode);
+    menu.addSectionHeader ("Solo a band");
+    menu.addItem (20, "Full range", true, band < 0);
+    for (int b = 0; b < tonal::numBands; ++b)
+    {
+        const auto& info = tonal::bands()[(size_t) b];
+        menu.addItem (21 + b, juce::String (info.name) + "  (" + formatFrequency (info.lo) + " - " + formatFrequency (info.hi) + ")", true, b == band);
+    }
+    menu.addSeparator();
+    menu.addItem (40, "Back to normal", processor.monitor.isActive());
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target).withMinimumWidth (220),
+                        [weak = juce::WeakReference<Workspace> (this), mode, band] (int result)
+                        {
+                            if (weak == nullptr || result <= 0)
+                                return;
+                            if (result <= Monitor::numModes) weak->setMonitor (result - 1, band);
+                            else if (result >= 20 && result < 20 + 1 + tonal::numBands) weak->setMonitor (mode, result - 21);
+                            else if (result == 40) weak->setMonitor (Monitor::stereo, -1);
+                        });
+}
+
 void Workspace::updateAssessment()
 {
     auto& a = ui.assessment;
@@ -1153,6 +1212,7 @@ Workspace::~Workspace()
     processor.audition.on.store (false);
     processor.audition.service.store (-1);
     processor.listenReference.store (false);
+    processor.monitor.resetToNormal();
     if (loader != nullptr)
         loader->stopThread (4000);
     if (&tooltipWindow->getLookAndFeel() == &lookAndFeel)
@@ -1552,13 +1612,14 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &abButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
+    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &monitorButton, &abButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
         addAndMakeVisible (c);
     addChildComponent (settingsPanel);
 
     resetButton.onClick = [this] { workspace.resetMeasurement(); };
     refButton.onClick = [this] { workspace.showReferenceMenu (refButton); };
     abButton.onClick = [this] { workspace.toggleReferenceListen(); };
+    monitorButton.onClick = [this] { workspace.showMonitorMenu (monitorButton); };
     freezeButton.setActive (workspace.frozen);
     freezeButton.onClick = [this]
     {
@@ -1663,7 +1724,7 @@ void FrequenSeeEditor::filesDropped (const juce::StringArray& files, int, int)
 
 void FrequenSeeEditor::paintOverChildren (juce::Graphics& g)
 {
-    if (workspace.isListeningToReference())
+    if (workspace.isListeningToReference() || processor.monitor.isActive())
     {
         // a strip across the top: what you hear is not this track
         g.setColour (ui.theme.warn);
@@ -1739,6 +1800,10 @@ void FrequenSeeEditor::resized()
     abButton.setActive (listening);
     abButton.setLabel (listening ? "B: REF" : "A/B");
     refButton.setBounds (header.removeFromRight (40));
+    const auto monitorText = workspace.monitorLabel();
+    monitorButton.setLabel (monitorText);
+    monitorButton.setActive (processor.monitor.isActive());
+    monitorButton.setBounds (header.removeFromRight (juce::jmax (70, monitorText.length() * 8 + 16)));
     layoutButton.setBounds (header.removeFromRight (62));
     refButton.setActive (workspace.hasReference());
     repaint (getLocalBounds().removeFromTop (3));

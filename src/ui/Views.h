@@ -3208,6 +3208,11 @@ public:
         {
             const auto col = juce::Rectangle<float> (area.getX() + cw * (float) b, area.getY(), cw, area.getHeight());
             columns.push_back (col.withY (panel.getY()).withBottom (labels.getBottom()));
+            if (ui.soloBand == b)
+            {
+                g.setColour (t.warn.withAlpha (0.10f));
+                g.fillRoundedRectangle (col.withBottom (labels.getBottom()).reduced (2.0f, -2.0f), 5.0f);
+            }
             const auto inner = col.reduced (juce::jmin (12.0f, cw * 0.18f), 0.0f);
             const float target = a.hasTarget ? a.target[(size_t) b] : 0.0f;
             const float tol = a.hasTarget ? a.tolerance[(size_t) b] : 0.0f;
@@ -3252,6 +3257,15 @@ public:
         }
     }
 
+    std::function<void (int)> onSoloBand;
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        for (int b = 0; b < (int) columns.size(); ++b)
+            if (columns[(size_t) b].contains (e.position) && onSoloBand)
+                onSoloBand (b);
+    }
+
     juce::String getTooltip() override
     {
         if (! ui.tooltips)
@@ -3274,6 +3288,7 @@ public:
                 {
                     tip << juce::String (a.levels[(size_t) b], 1) << " dB against the middle of the spectrum.";
                 }
+                tip << (ui.soloBand == b ? " Click to stop soloing it." : " Click to solo this band on the output.");
                 return tip;
             }
         return help::panel (pTonal);
@@ -3368,6 +3383,11 @@ public:
             {
                 const auto cell = juce::Rectangle<float> (r.getX() + cw * (float) b, r.getY(), cw, rh);
                 cells.push_back ({ cell, row, b });
+                if (ui.soloBand == b)
+                {
+                    g.setColour (t.warn.withAlpha (0.10f));
+                    g.fillRect (cell.reduced (2.0f, 0.0f));
+                }
                 auto inner = cell.reduced (juce::jmin (8.0f, cw * 0.1f), juce::jmin (6.0f, rh * 0.14f));
                 float mine = 0.0f, theirs = 0.0f;
                 const bool both = difference (row, b, mine, theirs);
@@ -3416,6 +3436,15 @@ public:
         }
     }
 
+    std::function<void (int)> onSoloBand;
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        for (const auto& c : cells)
+            if (c.area.contains (e.position) && onSoloBand)
+                onSoloBand (c.band);
+    }
+
     juce::String getTooltip() override
     {
         if (! ui.tooltips)
@@ -3439,6 +3468,7 @@ public:
                 else
                     tip << "punch: how far the band's loud moments rise above its typical level, a sign of how much it is compressed."
                         << (both ? " This track " + juce::String (mine, 1) + " dB, reference " + juce::String (theirs, 1) + " dB." : juce::String());
+                tip << (ui.soloBand == c.band ? " Click to stop soloing the band." : " Click to solo the band on the output.");
                 return tip;
             }
         return help::panel (pCompare);

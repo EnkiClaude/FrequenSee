@@ -203,6 +203,12 @@ public:
     bool isListeningToReference() const;
     void toggleReferenceListen();
     float referencePlaybackGain() const;
+
+    /** Listening aids on the output: mono / side / one side, and band solo. */
+    void showMonitorMenu (juce::Component& target);
+    void setMonitor (int mode, int band);
+    void toggleBandSolo (int band);
+    juce::String monitorLabel() const;
     bool hasReference() const                           { return ! ui.reference.empty(); }
     void showReferenceMenu (juce::Component& target);
 
@@ -335,6 +341,7 @@ private:
 
     af::HeaderButton layoutButton { ui, "LAYOUT", af::help::layoutButton };
     af::HeaderButton abButton { ui, "A/B", af::help::abButton };
+    af::HeaderButton monitorButton { ui, "MONITOR", af::help::monitorButton };
     af::HeaderButton refButton { ui, "REF", af::help::refButton }, resetButton { ui, "RESET", af::help::resetButton },
                      freezeButton { ui, "FREEZE", af::help::freezeButton }, settingsButton { ui, "SETTINGS", af::help::settingsBtn };
     af::PanelToggles toggles;

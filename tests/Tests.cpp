@@ -285,6 +285,37 @@ void runDetailChecks()
         std::printf ("%s", af::exporting::momentsText (moments).toRawUTF8());
     }
 
+    {   // monitor: mono cancels an inverted pair, side keeps it; band solo passes its band only
+        af::Monitor mon;
+        mon.prepare (fs, 480);
+        juce::AudioBuffer<float> buf (2, 480);
+        auto level = [&] (int mode, int band, double hz, bool inverted)
+        {
+            mon.mode.store (mode);
+            mon.band.store (band);
+            double rms = 0.0;
+            int64_t n = 0;
+            for (int b = 0; b < 200; ++b)
+            {
+                for (int i = 0; i < 480; ++i, ++n)
+                {
+                    const float v = (float) (0.5 * std::sin (twoPi * hz * (double) n / fs));
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, inverted ? -v : v);
+                }
+                mon.process (buf);
+                if (b >= 150)
+                    rms += buf.getRMSLevel (0, 0, 480) / 50.0;
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms) / (0.5 / std::sqrt (2.0)));
+        };
+        check ("monitor mono: inverted pair cancels (dB)", juce::jmax (-100.0, level (af::Monitor::mono, -1, 1000.0, true)), -100.0, 1.0);
+        check ("monitor side: inverted pair stays (dB)", level (af::Monitor::side, -1, 1000.0, true), 0.0, 0.1);
+        check ("monitor solo mids: 1.4 kHz passes (dB)", level (af::Monitor::stereo, 3, 1414.0, false), -1.0, 1.0);
+        check ("monitor solo sub: 1.4 kHz is gone (below -40 dB)", juce::jmax (-40.0, level (af::Monitor::stereo, 0, 1414.0, false)), -40.0, 0.01);
+        check ("monitor back to normal: untouched (dB)", level (af::Monitor::stereo, -1, 1000.0, false), 0.0, 0.01);
+    }
+
     // mastering checks
     {
         af::checks::Input in;

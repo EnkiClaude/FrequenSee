@@ -136,6 +136,7 @@ struct Ui
     bool  referenceStatusIsError = false;
 
     int checkProfile = checks::streaming;
+    int soloBand = -1;              // band soloed on the output by the monitor, or -1
     int tonalTarget = 0;            // 0 = the reference if there is one, else Balanced; 1.. generic curves
 
     /** The measurement judged as a whole, updated a few times a second. */

@@ -101,6 +101,7 @@ void FrequenSeeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     referenceScratch.setSize (2, maxBlock);
     abMix.reset (sampleRate, 0.03);
     abMix.setCurrentAndTargetValue (listenReference.load() ? 1.0f : 0.0f);
+    monitor.prepare (sampleRate, maxBlock);
     wasPlaying = false;
 }
 
@@ -137,6 +138,7 @@ void FrequenSeeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     juce::ScopedNoDenormals noDenormals;
     analyse (buffer);   // measured before anything below
     mixReference (buffer);
+    monitor.process (buffer);
 
     // Normalisation preview: the output is turned to the chosen service's level
     // only while LISTEN is on; otherwise audio passes through untouched.

@@ -138,6 +138,12 @@ and true peak every 100 ms since reset, for a spreadsheet) and **Save window sna
    its start); an amber strip along the top shows when you are hearing it. The meters keep
    measuring your track. Click again to go back; the switch crossfades in 30 ms.
 
+5. **Monitor** – the MONITOR button in the top bar lets you listen in mono, to the side signal
+   only (what disappears in mono), left or right only, or solo one of the six tonal bands. You can
+   also click a band in the Tonal balance or Reference compare panel to solo it. It works on the
+   reference during A/B too, so you can compare just the lows of both. Only the output changes;
+   switching fades over 20 ms and everything returns to normal when you close the window.
+
 The reference is saved with the project. **RESET** restarts the loudness measurement and the
 average together.
 

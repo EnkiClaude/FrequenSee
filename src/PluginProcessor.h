@@ -6,6 +6,7 @@
 #include "dsp/WaveformHistory.h"
 #include "dsp/Audition.h"
 #include "dsp/ReferencePlayer.h"
+#include "dsp/Monitor.h"
 #include "Layout.h"
 
 namespace af
@@ -88,6 +89,9 @@ public:
     af::ReferencePlayer referencePlayer;
     std::atomic<bool> listenReference { false };
     std::atomic<float> referenceGainDb { 0.0f };
+
+    /** Listening aids: mono, side, one channel, band solo (off whenever no window is open). */
+    af::Monitor monitor;
 
     std::atomic<bool> editorOpen { false };
     std::atomic<double> analysisRate { 48000.0 };

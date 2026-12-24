@@ -149,6 +149,7 @@ inline constexpr const char* popOutHint   = "Pop this panel out into its own win
 inline constexpr const char* resizeHint   = "Drag to resize.";
 inline constexpr const char* refButton    = "Reference spectrum: capture this track's average spectrum and compare against it in every FrequenSee in the session.";
 inline constexpr const char* abButton     = "A/B: switch between this track (A) and the reference file (B), played through the plugin at the same loudness when Match level is on. While the host plays, the reference follows the song position. The meters keep measuring this track; an amber strip along the top shows the reference is playing.";
+inline constexpr const char* monitorButton = "Monitor: listen to the output in mono, side only (what disappears in mono), left or right only, or solo one of the six bands of the tonal balance panel (you can also click a band there). Only the output changes, never the meters; an amber strip along the top shows it is on. Back to normal when you close the window.";
 inline constexpr const char* resetButton  = "Restart the loudness measurement, maxima, overs and the average spectrum.";
 inline constexpr const char* freezeButton = "Freeze the displays to study them. Loudness keeps measuring.";
 inline constexpr const char* settingsBtn  = "All settings: appearance, analysis, meters, panels.";
