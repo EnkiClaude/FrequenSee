@@ -314,6 +314,29 @@ void runDetailChecks()
         check ("monitor solo mids: 1.4 kHz passes (dB)", level (af::Monitor::stereo, 3, 1414.0, false), -1.0, 1.0);
         check ("monitor solo sub: 1.4 kHz is gone (below -40 dB)", juce::jmax (-40.0, level (af::Monitor::stereo, 0, 1414.0, false)), -40.0, 0.01);
         check ("monitor back to normal: untouched (dB)", level (af::Monitor::stereo, -1, 1000.0, false), 0.0, 0.01);
+
+        // mono and straight back within one block: no gap, no jump
+        {
+            mon.mode.store (af::Monitor::stereo); mon.band.store (-1);
+            juce::AudioBuffer<float> one (2, 480);
+            float worstStep = 0.0f, last = 0.5f;
+            int64_t n = 0;
+            for (int b = 0; b < 20; ++b)
+            {
+                for (int i = 0; i < 480; ++i, ++n)
+                    one.setSample (0, i, 0.5f), one.setSample (1, i, 0.5f);
+                if (b == 5) mon.mode.store (af::Monitor::mono);
+                if (b == 5) { mon.process (one); mon.mode.store (af::Monitor::stereo); }
+                else mon.process (one);
+                for (int i = 0; i < 480; ++i)
+                {
+                    worstStep = juce::jmax (worstStep, std::abs (one.getSample (0, i) - last));
+                    last = one.getSample (0, i);
+                }
+            }
+            check ("monitor toggled back mid-fade: largest step between samples", worstStep, 0.0, 0.01);
+            check ("monitor toggled back mid-fade: ends at full level", last, 0.5, 0.001);
+        }
     }
 
     // mastering checks

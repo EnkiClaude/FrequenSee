@@ -46,11 +46,13 @@ public:
     {
         const int wantMode = mode.load (std::memory_order_relaxed), wantBand = band.load (std::memory_order_relaxed);
         const bool pending = wantMode != appliedMode || wantBand != appliedBand;
-        if (! pending && appliedMode == stereo && appliedBand < 0 && ! fade.isSmoothing())
+        if (! pending && appliedMode == stereo && appliedBand < 0 && ! fade.isSmoothing() && fade.getTargetValue() > 0.0f)
             return;   // nothing to do: the common case costs nothing
 
         if (pending && fade.getTargetValue() > 0.0f)
             fade.setTargetValue (0.0f);
+        else if (! pending && fade.getTargetValue() <= 0.0f)
+            fade.setTargetValue (1.0f);   // switched back before the fade finished: fade in again
 
         const int channels = buffer.getNumChannels(), n = buffer.getNumSamples();
         if (channels < 1)
