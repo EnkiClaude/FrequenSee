@@ -74,14 +74,27 @@ public:
             {
                 const float* l = in[0] + pos;
                 const float* r = in[channels > 1 ? 1 : 0] + pos;
-                float ll = 0.0f, rr = 0.0f, lr = 0.0f;
+                float ll = 0.0f, rr = 0.0f, lr = 0.0f, sl = 0.0f, sr = 0.0f, spk = 0.0f;
                 for (int i = 0; i < chunk; ++i)
                 {
                     ll += l[i] * l[i];
                     rr += r[i] * r[i];
                     lr += l[i] * r[i];
+                    sl += l[i];
+                    sr += r[i];
+                    spk = std::max (spk, std::max (std::abs (l[i]), std::abs (r[i])));
                 }
                 sLL += ll; sRR += rr; sLR += lr;
+                sumL += sl; sumR += sr;
+                subRaw += 0.5 * ((double) ll + (double) rr);
+                hopSamplePeak = std::max (hopSamplePeak, spk);
+                blockSamplePeak = std::max (blockSamplePeak, spk);
+
+                // Clipping: a run of samples stuck at full scale, or anything over it.
+                if (spk >= clipLevel)
+                    countClips (l, r, chunk);
+                else
+                    clipState = {};
             }
 
             hopPeak = std::max (hopPeak, chunkPeak);   // only this chunk: nothing leaks into the next hop
@@ -115,6 +128,23 @@ public:
                                 std::memory_order_relaxed);
         }
 
+        if (blockSamplePeak > spMaxLin)
+        {
+            spMaxLin = blockSamplePeak;
+            samplePeakMax.store (toDb (spMaxLin), std::memory_order_relaxed);
+        }
+        blockSamplePeak = 0.0f;
+
+        // DC offset: the mean of each channel over the whole measurement, so
+        // the lopsided waveform of a single kick or bass note does not count.
+        measuredSamples += (uint64_t) numSamples;
+        dcSum[0] += sumL;
+        dcSum[1] += sumR;
+        sumL = sumR = 0.0;
+        if (measuredSamples > 0)
+            dcOffset.store ((float) (std::max (std::abs (dcSum[0]), std::abs (dcSum[1])) / (double) measuredSamples),
+                            std::memory_order_relaxed);
+
         const float maxPeak = std::max (blockPeak[0], blockPeak[1]);
         if (maxPeak > tpMaxLin)
         {
@@ -130,11 +160,25 @@ public:
             smRR += a * (sRR * n - smRR);
             smLR += a * (sLR * n - smLR);
 
+            // over the whole measurement
+            totLL += sLL; totRR += sRR; totLR += sLR;
+            const double all = totLL + totRR;
+            if (all > 1.0e-6)
+            {
+                correlationOverall.store ((float) std::clamp (totLR / std::sqrt (totLL * totRR + 1.0e-20), -1.0, 1.0),
+                                          std::memory_order_relaxed);
+                balanceOverall.store ((float) ((totRR - totLL) / all), std::memory_order_relaxed);
+            }
+
             const double total = smLL + smRR;
             if (total > 1.0e-10)
             {
-                correlation.store ((float) std::clamp (smLR / std::sqrt (smLL * smRR + 1.0e-20), -1.0, 1.0),
-                                   std::memory_order_relaxed);
+                const float c = (float) std::clamp (smLR / std::sqrt (smLL * smRR + 1.0e-20), -1.0, 1.0);
+                correlation.store (c, std::memory_order_relaxed);
+                // lowest reading over the measurement, once the smoothing has settled on real signal
+                if (total > 2.0e-5 && (double) measuredSamples > sampleRate
+                    && c < correlationMin.load (std::memory_order_relaxed))
+                    correlationMin.store (c, std::memory_order_relaxed);
                 balance.store ((float) ((smRR - smLL) / total), std::memory_order_relaxed);
                 // side energy / total energy: 0 = mono, 0.5 = decorrelated, 1 = pure side
                 width.store ((float) std::clamp ((total - 2.0 * smLR) / (2.0 * total), 0.0, 1.0),
@@ -157,6 +201,14 @@ public:
     std::atomic<float> peakDb[2]   { { silence }, { silence } };
     std::atomic<float> vuDb[2]     { { silence }, { silence } };   // RMS level in dBFS, VU ballistics
     std::atomic<float> correlation { 1.0f };
+    std::atomic<float> correlationMin { 1.0f };      // lowest smoothed correlation since reset
+    std::atomic<float> correlationOverall { 1.0f };  // over everything since reset
+    std::atomic<float> balanceOverall { 0.0f };
+    std::atomic<float> samplePeakMax { silence };    // highest sample, dBFS, held until reset
+    std::atomic<float> samplePeakShort { silence };  // highest sample of the last 3 s, dBFS
+    std::atomic<float> rmsShort { silence };         // unweighted RMS of the last 3 s, dBFS (sine = -3 dB)
+    std::atomic<float> dcOffset { 0.0f };            // linear mean since reset, the larger of the two channels
+    std::atomic<uint32_t> clips { 0 };               // clipped passages: 3+ samples at full scale, or over it
     std::atomic<float> balance     { 0.0f };
     std::atomic<float> width       { 0.0f };
 
@@ -331,6 +383,10 @@ private:
     void finishSubHop() noexcept
     {
         const double v = subEnergy / (double) subSize;
+        const double raw = subRaw / (double) subSize;
+        sumRaw += raw - rawSubs[(size_t) subIndex];
+        rawSubs[(size_t) subIndex] = raw;
+        subRaw = 0.0;
         sumM += v - subs[(size_t) ((subIndex - subsPerM + numSubs) % numSubs)];
         sumS += v - subs[(size_t) subIndex];
         subs[(size_t) subIndex] = v;
@@ -342,7 +398,9 @@ private:
         if (subsDone % subsPerHop == 0)
         {
             // recompute exactly now and then, so rounding cannot accumulate over hours
-            sumM = sumS = 0.0;
+            sumM = sumS = sumRaw = 0.0;
+            for (double e : rawSubs)
+                sumRaw += e;
             for (int k = 1; k <= numSubs; ++k)
             {
                 const double e = subs[(size_t) ((subIndex - k + numSubs) % numSubs)];
@@ -357,6 +415,10 @@ private:
         const float lm = toLufs (m), ls = toLufs (st);
         momentary.store (lm, std::memory_order_relaxed);
         shortTerm.store (ls, std::memory_order_relaxed);
+        {
+            const double ms = std::max (0.0, sumRaw / (double) std::min<uint64_t> (subsDone, (uint64_t) numSubs));
+            rmsShort.store (ms > 1.0e-12 ? (float) (10.0 * std::log10 (ms)) : silence, std::memory_order_relaxed);
+        }
 
         if (subsDone >= (uint64_t) subsPerM && lm > momentaryMax.load (std::memory_order_relaxed))
             momentaryMax.store (lm, std::memory_order_relaxed);
@@ -369,6 +431,8 @@ private:
 
     void finishHop (double m, double st, float lm, float ls) noexcept
     {
+        hopSamplePeaks[(size_t) hopIndex] = hopSamplePeak;
+        hopSamplePeak = 0.0f;
         hopPeaks[(size_t) hopIndex] = hopPeak;
         hopIndex = (hopIndex + 1) % numHops;
         hopPeak = 0.0f;
@@ -378,6 +442,10 @@ private:
         for (float h : hopPeaks)
             pk = std::max (pk, h);
         peakShort.store (toDb (pk), std::memory_order_relaxed);
+        float spk = 0.0f;
+        for (float h : hopSamplePeaks)
+            spk = std::max (spk, h);
+        samplePeakShort.store (toDb (spk), std::memory_order_relaxed);
 
         // An "over" is each time the true peak rises above the -1 dBTP ceiling
         // most streaming services ask for; a long passage above it counts once.
@@ -489,7 +557,20 @@ private:
     void resetMeasurement() noexcept
     {
         subs.fill (0.0);
+        rawSubs.fill (0.0);
         hopPeaks.fill (0.0f);
+        hopSamplePeaks.fill (0.0f);
+        subRaw = sumRaw = 0.0;
+        hopSamplePeak = blockSamplePeak = spMaxLin = 0.0f;
+        sumL = sumR = 0.0;
+        dcSum[0] = dcSum[1] = 0.0;
+        totLL = totRR = totLR = 0.0;
+        measuredSamples = 0;
+        clipState = {};
+        clips.store (0);
+        samplePeakMax.store (silence); samplePeakShort.store (silence); rmsShort.store (silence);
+        dcOffset.store (0.0f);
+        correlationMin.store (1.0f); correlationOverall.store (1.0f); balanceOverall.store (0.0f);
         intCount.fill (0);  intEnergy.fill (0.0);
         lraCount.fill (0);  lraEnergy.fill (0.0);
         subIndex = 0; subFill = 0; subsDone = 0; hopIndex = 0; hopsDone = 0;
@@ -544,6 +625,47 @@ private:
     float peakLin[2] = { 0.0f, 0.0f };
     double smLL = 0.0, smRR = 0.0, smLR = 0.0;
     double vuMs[2] = { 0.0, 0.0 };
+
+    // sample peak, RMS, DC offset, clipping and whole-measurement stereo statistics
+    struct ClipState { int run = 0; bool counted = false; };
+    static constexpr float clipLevel = 0.99885f;   // -0.01 dBFS
+    static constexpr int   clipRun   = 3;
+
+    /** A passage counts once, however many channels clip in it. */
+    void countClips (const float* l, const float* r, int n) noexcept
+    {
+        auto& c = clipState;
+        uint32_t found = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = std::max (std::abs (l[i]), std::abs (r[i]));
+            if (a >= clipLevel)
+            {
+                ++c.run;
+                if (! c.counted && (c.run >= clipRun || a > 1.0f))
+                {
+                    c.counted = true;
+                    ++found;
+                }
+            }
+            else
+            {
+                c.run = 0;
+                c.counted = false;
+            }
+        }
+        if (found > 0)
+            clips.fetch_add (found, std::memory_order_relaxed);
+    }
+
+    std::array<double, numSubs> rawSubs {};
+    std::array<float, numHops> hopSamplePeaks {};
+    double subRaw = 0.0, sumRaw = 0.0, sumL = 0.0, sumR = 0.0;
+    double dcSum[2] = { 0.0, 0.0 };
+    double totLL = 0.0, totRR = 0.0, totLR = 0.0;
+    float hopSamplePeak = 0.0f, blockSamplePeak = 0.0f, spMaxLin = 0.0f;
+    uint64_t measuredSamples = 0;
+    ClipState clipState;
 
     std::atomic<bool> resetFlag { false };
 };

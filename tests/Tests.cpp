@@ -210,6 +210,90 @@ void runAuditChecks()
     check ("average level independent of FFT size (dB)", levelAt1k[1] - levelAt1k[0], 0.0, 0.5);
 }
 
+void runDetailChecks()
+{
+    auto sineGen = [] (double hz, double amp) { return [=] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * hz * (double) n / fs)); }; };
+    {   // a sine: sample peak = amplitude, RMS 3 dB lower, crest 3 dB, no clips, no DC
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 5.0, n, sineGen (1000.0, 0.5));
+        check ("sine -6 dBFS: sample peak", m.samplePeakMax.load(), -6.02, 0.05);
+        check ("sine -6 dBFS: RMS of 3 s", m.rmsShort.load(), -9.03, 0.05);
+        check ("sine: crest factor (dB)", m.samplePeakShort.load() - m.rmsShort.load(), 3.01, 0.05);
+        check ("sine: clips", (double) m.clips.load(), 0.0, 0.0);
+        check ("sine: DC offset (%)", m.dcOffset.load() * 100.0, 0.0, 0.01);
+        check ("sine: overall correlation", m.correlationOverall.load(), 1.0, 0.001);
+    }
+    {   // DC: a 1% offset on both channels
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 6.0, n, [] (int64_t i, float& l, float& r) { l = r = (float) (0.01 + 0.3 * std::sin (twoPi * 200.0 * (double) i / fs)); });
+        check ("1% DC offset (%)", m.dcOffset.load() * 100.0, 1.0, 0.01);
+    }
+    {   // clipping: three separate hard-clipped bursts, each counted once
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        for (int burst = 0; burst < 3; ++burst)
+        {
+            feed (m, 0.2, n, [] (int64_t i, float& l, float& r) { l = r = (float) juce::jlimit (-1.0, 1.0, 1.5 * std::sin (twoPi * 100.0 * (double) i / fs)); });
+            feed (m, 0.5, n, sineGen (100.0, 0.3));
+        }
+        // 0.2 s of a clipped 100 Hz sine has 40 or 41 flat tops, depending on phase; each is one passage
+        check ("clipped sine bursts: clips", (double) m.clips.load(), 3.0 * 41.0, 3.0);
+        const double before = (double) m.clips.load();
+        feed (m, 1.0, n, [] (int64_t i, float& l, float& r) { l = r = (i % 4800) == 0 ? 1.2f : 0.0f; });
+        check ("single samples over 0 dBFS count as clips", (double) m.clips.load() - before, 10.0, 0.0);
+    }
+    {   // overall stereo statistics: left twice as loud, decorrelated passage dips the minimum
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 3.0, n, [] (int64_t i, float& l, float& r) { r = (float) (0.2 * std::sin (twoPi * 300.0 * (double) i / fs)); l = 2.0f * r; });
+        check ("left 6 dB louder: overall balance", m.balanceOverall.load(), (1.0 - 4.0) / 5.0, 0.01);
+        feed (m, 2.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.2 * std::sin (twoPi * 300.0 * (double) i / fs)); r = -l; });
+        check ("an out-of-phase passage: lowest correlation", m.correlationMin.load(), -1.0, 0.05);
+    }
+
+    // mastering checks
+    {
+        af::checks::Input in;
+        in.seconds = 120.0f; in.integrated = -14.2f; in.target = -14.0f; in.truePeak = -1.2f; in.range = 6.0f;
+        in.correlation = 0.6f; in.correlationMin = 0.1f; in.lowEnd = 0;
+        auto results = af::checks::evaluate (in, af::checks::streaming);
+        af::checks::Status worst;
+        af::checks::summary (results, worst);
+        check ("clean streaming master: every check passes", worst == af::checks::pass ? 1.0 : 0.0, 1.0, 0.0);
+
+        in.truePeak = 0.4f; in.clips = 5; in.integrated = -7.5f;   // PLR 7.9
+        results = af::checks::evaluate (in, af::checks::streaming);
+        int fails = 0;
+        for (auto& r : results) fails += r.status == af::checks::fail ? 1 : 0;
+        check ("hot master: true peak and clipping fail", (double) fails, 2.0, 0.0);
+        results = af::checks::evaluate (in, af::checks::loud);
+        int loudFails = 0;
+        for (auto& r : results) loudFails += r.status == af::checks::fail ? 1 : 0;
+        check ("same master judged as loud: still fails peak and clips", (double) loudFails, 2.0, 0.0);
+
+        af::checks::Input quiet;
+        quiet.seconds = 1.0f;
+        results = af::checks::evaluate (quiet, af::checks::mixing);
+        af::checks::summary (results, worst);
+        check ("nothing measured yet: no verdict", worst == af::checks::notYet ? 1.0 : 0.0, 1.0, 0.0);
+    }
+
+    // tonal balance: a spectrum lying on the 4.5 dB/oct line reads flat
+    {
+        float db[af::SpectrumEngine::numPoints];
+        for (int i = 0; i < af::SpectrumEngine::numPoints; ++i)
+            db[i] = -30.0f - 4.5f * af::SpectrumEngine::tiltFactor (i);
+        af::tonal::Levels levels {};
+        const bool ok = af::tonal::fromSpectrum (db, levels);
+        float worst = 0.0f;
+        for (float v : levels) worst = juce::jmax (worst, std::abs (v));
+        check ("tonal balance of a -4.5 dB/oct spectrum: flattest band error (dB)", ok ? worst : 99.0, 0.0, 0.05);
+        for (int i = 0; i < af::SpectrumEngine::numPoints; ++i)
+            if (af::SpectrumEngine::pointFrequency (i) < 60.0f)
+                db[i] += 6.0f;
+        af::tonal::fromSpectrum (db, levels);
+        check ("tonal balance: +6 dB below 60 Hz shows in Sub (dB)", levels[0], 6.0, 0.05);
+    }
+}
+
 void runLowEndChecks()
 {
     // 60 Hz bass plus a mono 2 kHz tone; only the bass's stereo image changes.
@@ -602,6 +686,30 @@ bool renderSnapshot (const juce::StringArray& args)
             std::printf ("integrated %.1f LUFS, true peak %.1f dBTP, overs %u\n", processor.meter.integrated.load(),
                          processor.meter.truePeakMax.load(), processor.meter.overs.load());
         }
+        else if (scenario == 16)
+        {
+            // Checks, dynamics and tonal balance with a reference of the same mix but brighter
+            for (auto setting : { af::sShowChecks, af::sShowDynamics, af::sShowTonal })
+                processor.setSetting (setting, 1);
+            for (auto setting : { af::sShowSpectrogram, af::sShowWaveform, af::sShowField })
+                processor.setSetting (setting, 0);
+            auto& ws = view->getWorkspace();
+            ws.applySettings();
+            for (int b = 0; b < 1000; ++b)
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+            const auto& a = ws.ui.assessment;
+            for (const auto& r : a.results)
+                std::printf ("check %-20s %-14s %d  %s\n", r.name.toRawUTF8(), r.value.toRawUTF8(), (int) r.status, r.advice.toRawUTF8());
+            std::printf ("tonal vs %s:", a.targetName.toRawUTF8());
+            for (float v : a.levels)
+                std::printf (" %+.1f", v);
+            std::printf ("\n");
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);
@@ -694,6 +802,7 @@ int main (int argc, char* argv[])
     runReferenceFileChecks();
     runLayoutPresetChecks();
     runStreamingChecks();
+    runDetailChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

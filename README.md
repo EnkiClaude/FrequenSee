@@ -71,6 +71,25 @@ These three are off by default; switch them on from the top bar.
 
 ![All nine panels](docs/panels.png)
 
+**Mastering checks** – a checklist of the whole measurement, each item passed, worth a look or
+failed, with a line of advice: loudness, true peak, clipping, dynamics (PLR), loudness range, mono
+compatibility, low end, balance, DC offset and tonal balance. **Check for** (click the panel's
+corner caption, or Settings → Checks) sets the limits used: a mix going to mastering (headroom,
+-3 dBTP), a streaming master (target ±1 LU, -1 dBTP), a loud club master or broadcast delivery
+(EBU R128, ±0.5 LU).
+
+**Dynamics** – a histogram of PSR (true peak of the last 3 s minus short-term loudness) over
+the whole song, so you can see at a glance how much of a track is squashed, plus crest factor,
+PLR, sample peak, RMS, DC offset and a clip counter (passages of three or more samples at full
+scale, or any sample over it).
+
+**Tonal balance** – the average spectrum in six broad bands (sub, bass, low mids, mids,
+presence, air) against a target range. With a reference loaded the target is the reference;
+otherwise one of four rough curves (Balanced, Bass heavy, Warm, Bright) in Settings → Checks.
+Levels are relative to the middle of the spectrum, so loudness does not matter.
+
+![Checks, tonal balance and dynamics](docs/checks.png)
+
 **Loudness targets** – Spotify / YouTube (-14 LUFS), Apple Music (-16), EBU R128 (-23),
 ATSC A/85 (-24), club (-9) and loud master (-11), in Settings → Loudness.
 
@@ -117,7 +136,7 @@ saved layouts are kept in your user folder and are available in every project.
   right, top or bottom half of another panel, or on the very top or bottom of the window to
   give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
 - **Show or hide a panel:** click its name in the top bar (SPEC, SGRAM, WAVE, SCOPE, FIELD,
-  HIST, VU, PEAK, STATS); an underline marks the ones that are on. The same switches are
+  GONIO, PHASE, TONAL, HIST, VU, PEAK, DYN, STATS, CHECK, STREAM); an underline marks the ones that are on. The same switches are
   in Settings → Panels, where **Reset layout** puts everything back.
 - **Pop a panel out:** hover its top edge and click the small window icon in its top-right
   corner. The panel moves into a floating window of its own that you can resize and put on

@@ -220,6 +220,7 @@ private:
     void referenceLoaded (const ReferenceAnalysis&, const juce::String& name);
     void setReferenceStatus (const juce::String&, bool isError);
     void updateReferenceOffset();
+    void updateAssessment();
 
     FrequenSeeProcessor& processor;
     FrequenSeeEditor* editor = nullptr;
@@ -236,6 +237,9 @@ private:
     StreamingView streaming;
     GoniometerView gonio;
     PhaseBandsView phase { ui };
+    ChecksView checks { ui };
+    DynamicsView dynamics;
+    TonalView tonalView { ui };
 
     std::array<std::unique_ptr<Window>, numPanels> windows;
 

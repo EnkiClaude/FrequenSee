@@ -51,6 +51,19 @@ inline const char* panel (int index)
         // phase by frequency
         "Phase by frequency: correlation of each part of the spectrum. Up (+1) is mono, around 0 is wide, "
         "down (red) is out of phase. Bass should stay near +1; quiet bands are dimmed.",
+        // checks
+        "Mastering checks: a checklist of the measurement since reset, judged for what the track is for "
+        "(Check for, in Settings or by clicking the corner caption). Green passed, amber is worth a look, red "
+        "failed. Hover a row for what it checks and the limits used.",
+        // dynamics
+        "Dynamics: how much room the peaks have above the loudness. The histogram shows how often each PSR "
+        "(true peak of the last 3 s minus short-term loudness) occurred since reset; most of the bars to the "
+        "left means a dense, heavily limited track. Beside it: crest factor, PLR, sample peak, RMS, DC offset "
+        "and clipping.",
+        // tonal balance
+        "Tonal balance: the average spectrum since reset in six broad bands, against a target range (the "
+        "shaded boxes). With a reference loaded the target is the reference; otherwise a rough genre curve "
+        "chosen in Settings. Levels are relative, so loudness does not matter. Needs a few seconds of music.",
     };
     return tips[index];
 }
@@ -112,6 +125,8 @@ inline const char* setting (const char* id)
         { "vuref",        "The digital level that reads 0 VU. -18 dBFS is the common studio standard." },
         { "historyspan",  "How much time the loudness history shows. Whole song shows everything since the last reset (up to 30 minutes), with the loudest section and any true-peak overs marked." },
         { "lowfreq",      "Upper edge of the low-end mono check. 120 Hz suits most music; use 80 Hz for wide sub-heavy styles, 150-200 Hz for club and vinyl masters." },
+        { "checkprofile", "What the mastering checks judge against: a mix going to mastering (headroom, no limiting), a streaming master (target loudness, -1 dBTP), a loud club master, or broadcast delivery (EBU R128, tight tolerances)." },
+        { "tonaltarget",  "Target for the tonal balance panel and check. A loaded reference is the best target; the genre curves are rough starting points." },
         { "poptop",       "Keep popped-out panels above other windows, including your DAW." },
     };
     for (const auto& t : tips)

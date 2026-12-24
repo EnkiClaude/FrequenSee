@@ -526,6 +526,9 @@ const PanelInfo& panelInfo (int index)
         { "Streaming", "STREAM",       sShowStreaming,   520, 280, 300, 170 },
         { "Goniometer", "GONIO",       sShowGonio,       360, 400, 180, 200 },
         { "Phase by frequency", "PHASE", sShowPhase,     620, 240, 260, 130 },
+        { "Mastering checks", "CHECK", sShowChecks,     560, 320, 260, 200 },
+        { "Dynamics", "DYN",           sShowDynamics,   560, 240, 260, 140 },
+        { "Tonal balance", "TONAL",    sShowTonal,      520, 260, 240, 150 },
     };
     return infos[index];
 }
@@ -589,7 +592,8 @@ Workspace::Workspace (FrequenSeeProcessor& p)
       stats (ui, p.meter),
       vu (ui, p.meter),
       streaming (ui, p.meter, p.audition),
-      gonio (ui, p.meter)
+      gonio (ui, p.meter),
+      dynamics (ui, p.meter)
 {
     for (int i = 0; i < numPanels; ++i)
         panel (i).setLookAndFeel (&lookAndFeel);
@@ -611,6 +615,11 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     processor.fifo.discardAll();
 
     stats.onReset = [this] { resetMeasurement(); };
+    checks.onProfile = [this] (int profile)
+    {
+        processor.setSetting (sCheckProfile, profile);
+        applySettings();
+    };
 
     applySettings();
     processor.editorOpen.store (true);
@@ -764,6 +773,74 @@ void Workspace::syncReference()
     spectrum.repaint();
     if (editor != nullptr)
         editor->resized();   // updates the REF button
+}
+
+void Workspace::updateAssessment()
+{
+    auto& a = ui.assessment;
+    const auto& m = processor.meter;
+
+    // tonal balance against the reference or a generic curve
+    float mine[SpectrumEngine::numPoints];
+    a.hasLevels = ui.engine.averageSpectrum (mine) && tonal::fromSpectrum (mine, a.levels);
+    a.hasTarget = false;
+    a.targetIsReference = false;
+    if (ui.tonalTarget == 0 && ui.reference.size() == (size_t) SpectrumEngine::numPoints
+        && tonal::fromSpectrum (ui.reference.data(), a.target))
+    {
+        a.hasTarget = a.targetIsReference = true;
+        a.tolerance.fill (2.0f);
+        a.targetName = ui.referenceName == "captured" ? juce::String ("captured reference") : ui.referenceName.upToLastOccurrenceOf (".", false, false);
+        if (a.targetName.isEmpty())
+            a.targetName = "reference";
+    }
+    else
+    {
+        const auto& curve = tonal::genericTargets()[(size_t) juce::jlimit (0, 3, ui.tonalTarget - 1)];
+        a.target = curve.level;
+        a.tolerance = curve.tolerance;
+        a.targetName = curve.name;
+        a.hasTarget = true;
+    }
+
+    auto& in = a.input;
+    const uint32_t hops = m.historyCount.load() - m.historyStart.load();
+    in.seconds = (float) hops * 0.1f;
+    in.integrated = m.integrated.load();
+    in.target = ui.targetLufs;
+    in.truePeak = m.truePeakMax.load();
+    in.samplePeak = m.samplePeakMax.load();
+    in.range = m.range.load();
+    in.clips = m.clips.load();
+    in.overs = m.overs.load();
+    in.correlation = m.correlationOverall.load();
+    in.correlationMin = m.correlationMin.load();
+    in.balance = m.balanceOverall.load();
+    in.dcOffset = m.dcOffset.load();
+    in.stereo = processor.getTotalNumInputChannels() > 1;
+    const auto low = LowEnd::from (ui.engine);
+    in.lowEnd = ! low.present ? -1 : (low.state == LowEnd::mono ? 0 : (low.state == LowEnd::wide ? 1 : 2));
+    in.lowHz = ui.engine.getLowEndFrequency();
+    in.tonalDeviation = -1.0f;
+    if (a.hasLevels && a.hasTarget)
+    {
+        int worst = -1;
+        in.tonalDeviation = tonal::deviation (a.levels, a.target, a.tolerance, worst);
+        in.tonalBand = worst >= 0 ? juce::String (tonal::bands()[(size_t) worst].name) : juce::String();
+        in.tonalTarget = a.targetIsReference ? "the reference" : "the " + a.targetName + " curve";
+        in.tonalIsReference = a.targetIsReference;
+    }
+
+    auto results = checks::evaluate (in, ui.checkProfile);
+    bool changed = results.size() != a.results.size();
+    for (size_t i = 0; ! changed && i < results.size(); ++i)
+        changed = results[i].value != a.results[i].value || results[i].status != a.results[i].status
+               || results[i].advice != a.results[i].advice;
+    if (a.hasLevels)
+        changed = true;   // the average moves slowly; the views compare what they draw
+    a.results = std::move (results);
+    if (changed)
+        ++a.version;
 }
 
 void Workspace::updateReferenceOffset()
@@ -931,7 +1008,7 @@ Workspace::~Workspace()
 juce::Component& Workspace::panel (int index)
 {
     juce::Component* const panels[numPanels] = { &spectrum, &history, &field, &levels, &stats, &waveform, &scope, &spectrogram, &vu,
-                                                 &streaming, &gonio, &phase };
+                                                 &streaming, &gonio, &phase, &checks, &dynamics, &tonalView };
     return *panels[index];
 }
 
@@ -1027,6 +1104,8 @@ void Workspace::applySettings()
     ui.rangeDb = std::array<float, 3> { 60.0f, 90.0f, 120.0f }[(size_t) get (sRange)];
     ui.targetLufs = std::array<float, 6> { -9.0f, -14.0f, -16.0f, -23.0f, -24.0f, -11.0f }[(size_t) get (sTarget)];
     ui.referenceMatched = get (sRefMatch) != 0;
+    ui.checkProfile = get (sCheckProfile);
+    ui.tonalTarget = get (sTonalTarget);
     updateReferenceOffset();
 
     auto& e = ui.engine;
@@ -1144,6 +1223,10 @@ void Workspace::advanceFrame (float dt)
         stats.refresh();
         streaming.refresh();
         history.refresh();
+        updateAssessment();
+        checks.refresh();
+        tonalView.refresh();
+        dynamics.refresh();
         syncReference();   // picks up a capture made in another instance
 
         if (referenceStatusUntil > 0.0 && juce::Time::getMillisecondCounterHiRes() > referenceStatusUntil)
@@ -1160,8 +1243,8 @@ void Workspace::advanceFrame (float dt)
 namespace
 {
 // left to right in the header: the analysers, then the meters, then the numbers
-constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pGonio, pPhase,
-                                         pHistory, pVu, pLevels, pStats, pStreaming };
+constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pGonio, pPhase, pTonal,
+                                         pHistory, pVu, pLevels, pDynamics, pStats, pChecks, pStreaming };
 }
 
 /** Too narrow for a switch per panel: show one PANELS menu instead. */

@@ -18,9 +18,10 @@ enum Setting
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold, sRefMatch,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
-    sWaveColour, sScopeTime, sVuRef, sLowFreq, sHistorySpan,
+    sWaveColour, sScopeTime, sVuRef, sLowFreq, sHistorySpan, sCheckProfile, sTonalTarget,
     sShowSpectrum, sShowField, sShowWaveform, sShowScope, sShowSpectrogram, sShowVu,
     sShowHistory, sShowLevels, sShowStats, sShowStreaming, sShowGonio, sShowPhase,
+    sShowChecks, sShowDynamics, sShowTonal,
     sPopTop,
     sCount
 };

@@ -2,6 +2,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../dsp/SpectrumEngine.h"
+#include "../dsp/MasteringChecks.h"
+#include "../dsp/TonalBalance.h"
 
 namespace af
 {
@@ -127,6 +129,20 @@ struct Ui
     float referenceLufs = -120.0f;  // its integrated loudness, if known
     juce::String referenceStatus;   // "analysing ..." or an error, shown in the spectrum
     bool  referenceStatusIsError = false;
+
+    int checkProfile = checks::streaming;
+    int tonalTarget = 0;            // 0 = the reference if there is one, else Balanced; 1.. generic curves
+
+    /** The measurement judged as a whole, updated a few times a second. */
+    struct Assessment
+    {
+        tonal::Levels levels {}, target {}, tolerance {};
+        bool hasLevels = false, hasTarget = false, targetIsReference = false;
+        juce::String targetName;
+        checks::Input input;
+        std::vector<checks::Result> results;
+        int version = 0;            // bumped when anything shown changed
+    } assessment;
 };
 
 inline juce::Font uiFont (float height, bool bold = false)

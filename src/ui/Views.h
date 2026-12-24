@@ -2481,13 +2481,18 @@ public:
         // readouts work as a strip, a sidebar or a block.
         const auto panel = getLocalBounds().toFloat().reduced (4.0f);   // as drawPanel
         int columns = numTiles;
-        float best = 1.0e9f;
+        float best = 1.0e9f, bestFit = 0.0f;
         for (int c : { 1, 2, 5, 10 })   // counts that leave no ragged last row
         {
             const int r = (numTiles + c - 1) / c;
             const float tw = panel.getWidth() / (float) c, th = panel.getHeight() / (float) r;
             if (tw < 84.0f || th < 44.0f)
+            {
+                // too small for any comfortable grid: fall back to the least cramped one
+                const float fit = juce::jmin (tw / 84.0f, th / 44.0f);
+                if (best >= 1.0e9f && fit > bestFit) { bestFit = fit; columns = c; }
                 continue;
+            }
             const float score = std::abs (std::log (tw / th / 2.0f));
             if (score < best) { best = score; columns = c; }
         }
@@ -2629,6 +2634,561 @@ private:
     juce::Rectangle<float> gridArea;
     float tileWidth = 0.0f, tileHeight = 0.0f;
     int gridColumns = numTiles;
+};
+
+
+//==============================================================================
+inline juce::Colour statusColour (const Theme& t, checks::Status s)
+{
+    switch (s)
+    {
+        case checks::pass: return t.a;
+        case checks::warn: return t.warn;
+        case checks::fail: return t.hot;
+        case checks::notYet: default: return t.dim;
+    }
+}
+
+/** Mastering checklist: each measurement judged pass / check / fail for the
+    chosen kind of delivery, with a short piece of advice. */
+class ChecksView final : public juce::Component,
+                         public juce::TooltipClient
+{
+public:
+    explicit ChecksView (Ui& u) : ui (u)       { setOpaque (true); }
+
+    void refresh()
+    {
+        if (ui.assessment.version != shownVersion)
+        {
+            shownVersion = ui.assessment.version;
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "CHECKS");
+        profileArea = panel.reduced (12.0f, 9.0f).withTrimmedRight (22.0f).removeFromTop (12.0f);
+        drawCornerNote (g, panel, t, juce::String ("FOR ") + juce::String (checks::profileName (ui.checkProfile)).toUpperCase());
+
+        const auto& results = ui.assessment.results;
+        auto area = panel.reduced (12.0f, 0.0f).withTrimmedTop (26.0f).withTrimmedBottom (8.0f);
+
+        checks::Status worst = checks::notYet;
+        const auto verdict = checks::summary (results, worst);
+        g.setColour (statusColour (t, worst));
+        g.setFont (uiFont (13.0f, true));
+        g.drawText (worst == checks::pass ? "All clear: " + verdict : verdict, area.removeFromTop (20.0f), juce::Justification::centredLeft, true);
+        area.removeFromTop (4.0f);
+
+        rows.clear();
+        if (results.empty())
+            return;
+        // two columns (without the advice) when one is too short for every row
+        const int n = (int) results.size();
+        const int columnsCount = area.getHeight() / (float) n < 15.0f && area.getWidth() >= 330.0f ? 2 : 1;
+        const int perColumn = (n + columnsCount - 1) / columnsCount;
+        const float rowH = juce::jlimit (13.0f, 24.0f, area.getHeight() / (float) perColumn);
+        const float fs = juce::jmin (12.0f, rowH * 0.66f);
+        const float colW = area.getWidth() / (float) columnsCount;
+        const bool wide = columnsCount == 1 && area.getWidth() >= 380.0f;
+        const float nameW = juce::jmin (140.0f, colW * (wide ? 0.3f : 0.5f));
+        const float valueW = juce::jmin (110.0f, colW * (wide ? 0.22f : 0.42f));
+        const auto top = area;
+
+        for (int index = 0; index < n; ++index)
+        {
+            const auto& r = results[(size_t) index];
+            const int column = index / perColumn, line = index % perColumn;
+            auto row = juce::Rectangle<float> (top.getX() + colW * (float) column, top.getY() + rowH * (float) line, colW - 8.0f, rowH);
+            if (row.getBottom() > top.getBottom() + 1.0f)
+            {
+                rows.push_back ({});   // keeps rows[i] matching results[i] for tooltips
+                continue;
+            }
+            rows.push_back (row);
+            const auto c = statusColour (t, r.status);
+            const float d = juce::jmin (8.0f, rowH * 0.4f);
+            g.setColour (c);
+            if (r.status == checks::notYet)
+                g.drawEllipse (row.getX() + 1.0f, row.getCentreY() - d * 0.5f, d, d, 1.2f);
+            else
+                g.fillEllipse (row.getX() + 1.0f, row.getCentreY() - d * 0.5f, d, d);
+
+            auto cells = row.withTrimmedLeft (d + 8.0f);
+            g.setFont (uiFont (fs));
+            g.setColour (t.text);
+            g.drawText (r.name, cells.removeFromLeft (nameW), juce::Justification::centredLeft, true);
+            g.setFont (uiFont (fs, true));
+            g.setColour (r.status == checks::notYet ? t.dim : c);
+            g.drawText (r.value, cells.removeFromLeft (valueW), juce::Justification::centredLeft, true);
+            if (wide)
+            {
+                g.setFont (uiFont (juce::jmin (11.0f, fs)));
+                g.setColour (t.dim);
+                g.drawText (r.advice, cells, juce::Justification::centredLeft, true);
+            }
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! profileArea.expanded (0.0f, 4.0f).contains (e.position) || ! onProfile)
+            return;
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        menu.addSectionHeader ("Check for");
+        for (int p = 0; p < checks::numProfiles; ++p)
+            menu.addItem (p + 1, checks::profileName (p), true, p == ui.checkProfile);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                            [safe = juce::Component::SafePointer<ChecksView> (this)] (int result)
+                            {
+                                if (safe != nullptr && result > 0 && safe->onProfile)
+                                    safe->onProfile (result - 1);
+                            });
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (profileArea.expanded (0.0f, 4.0f).contains (e.position) ? juce::MouseCursor::PointingHandCursor
+                                                                                  : juce::MouseCursor::NormalCursor);
+    }
+
+    std::function<void (int)> onProfile;
+
+    juce::String getTooltip() override
+    {
+        if (! ui.tooltips)
+            return {};
+        const auto p = getMouseXYRelative().toFloat();
+        if (profileArea.expanded (0.0f, 4.0f).contains (p))
+            return "Check for: click to choose what the checks judge against (mix, streaming master, loud master, broadcast).";
+        for (size_t i = 0; i < rows.size() && i < ui.assessment.results.size(); ++i)
+            if (rows[i].contains (p))
+            {
+                const auto& r = ui.assessment.results[i];
+                return r.name + ": " + explain (r.name) + (r.status == checks::notYet ? juce::String() : "\n\nNow: " + r.value + ", " + r.advice + ".");
+            }
+        return help::panel (pChecks);
+    }
+
+private:
+    juce::String explain (const juce::String& name) const
+    {
+        const int p = ui.checkProfile;
+        if (name == "Loudness")
+            return p == checks::mixing ? "integrated loudness of the mix. Passes at -16 LUFS or quieter, so mastering has room to work."
+                 : p == checks::broadcast ? "integrated loudness against the target, within 0.5 LU (1 LU is the outer limit)."
+                 : "integrated loudness against the target in Settings, within 1 LU (2.5 LU is worth a look).";
+        if (name == "True peak")
+            return p == checks::mixing ? "the highest inter-sample peak. A mix should peak at -3 dBTP or lower."
+                 : p == checks::loud ? "the highest inter-sample peak. Loud masters pass up to -0.3 dBTP; over 0 fails."
+                 : "the highest inter-sample peak. Passes at -1 dBTP or lower, so lossy encoding does not clip.";
+        if (name == "Clipping")
+            return "passages where three or more samples in a row sit at full scale, or any sample goes over it. Counts each passage once.";
+        if (name == "Dynamics (PLR)")
+            return p == checks::mixing || p == checks::broadcast ? "true peak minus integrated loudness. 12 dB or more passes; under 9 dB fails."
+                 : p == checks::loud ? "true peak minus integrated loudness. 6 dB or more passes; under 4.5 dB fails."
+                 : "true peak minus integrated loudness. 8 dB or more passes; under 6 dB fails.";
+        if (name == "Loudness range")
+            return p == checks::broadcast ? "how much the loudness moves (LRA). Over 20 LU is worth a look." : "how much the loudness moves (LRA). Over 15 LU, or under 2 LU, is worth a look.";
+        if (name == "Mono compatibility")
+            return "correlation over the whole measurement. Below 0 fails (parts cancel in mono); under +0.2, or a passage below -0.3, is worth a look.";
+        if (name == "Low end")
+            return "whether the bass below the mono-check frequency is mono. Wide bass is worth a look; out of phase fails.";
+        if (name == "Balance")
+            return "energy of left against right over the whole measurement. Under 0.5 dB passes; over 1.5 dB fails.";
+        if (name == "DC offset")
+            return "the average of the waveform. Under 0.1% (-60 dB) passes; over 1% (-40 dB) fails.";
+        if (name == "Tonal balance")
+            return "the six bands of the tonal balance panel against its target. Passes when every band is within the target range.";
+        return {};
+    }
+
+    Ui& ui;
+    std::vector<juce::Rectangle<float>> rows;
+    juce::Rectangle<float> profileArea;
+    int shownVersion = -1;
+};
+
+//==============================================================================
+/** Dynamics: a histogram of PSR over the measurement, plus crest factor and
+    the other numbers that describe how hard a track is limited. */
+class DynamicsView final : public juce::Component,
+                           public juce::TooltipClient
+{
+public:
+    static constexpr int numBins = 50;            // 0.5 dB steps
+    static constexpr float binWidth = 0.5f;
+
+    DynamicsView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)   { setOpaque (true); }
+
+    /** Folds new history into the histogram and repaints if anything changed. */
+    void refresh()
+    {
+        const uint32_t start = meter.historyStart.load (std::memory_order_relaxed);
+        const uint32_t count = meter.historyCount.load (std::memory_order_acquire);
+        if (start != seenStart)
+        {
+            seenStart = start;
+            processed = start;
+            histogram.fill (0);
+            total = 0;
+        }
+
+        constexpr uint32_t window = 30;   // 3 s of 100 ms true peaks
+        const uint32_t oldest = count > (uint32_t) LoudnessMeter::historySize - window ? count - ((uint32_t) LoudnessMeter::historySize - window) : 0;
+        processed = juce::jmax (processed, oldest, start + window - 1);
+        bool changed = false;
+        for (; processed < count; ++processed)
+        {
+            const float s = meter.historyS[processed % LoudnessMeter::historySize].load (std::memory_order_relaxed);
+            if (s <= -70.0f)
+                continue;
+            float peak = -200.0f;
+            for (uint32_t k = processed + 1 - window; k <= processed; ++k)
+                peak = juce::jmax (peak, meter.historyP[k % LoudnessMeter::historySize].load (std::memory_order_relaxed));
+            const float psr = peak - s;
+            histogram[(size_t) juce::jlimit (0, numBins - 1, (int) (psr / binWidth))] += 1;
+            ++total;
+            changed = true;
+        }
+
+        Readings next;
+        next.psr = readDiff (meter.peakShort, meter.shortTerm, -100.0f, -70.0f);
+        next.crest = readDiff (meter.samplePeakShort, meter.rmsShort, -100.0f, -100.0f);
+        next.plr = readDiff (meter.truePeakMax, meter.integrated, -100.0f, -70.0f);
+        next.samplePeak = meter.samplePeakMax.load (std::memory_order_relaxed);
+        next.rms = meter.rmsShort.load (std::memory_order_relaxed);
+        next.dc = meter.dcOffset.load (std::memory_order_relaxed);
+        next.clips = meter.clips.load (std::memory_order_relaxed);
+        if (changed || ! (next == shown))
+        {
+            shown = next;
+            repaint();
+        }
+    }
+
+    float medianPsr() const
+    {
+        if (total == 0)
+            return -1.0f;
+        uint32_t cum = 0;
+        for (int b = 0; b < numBins; ++b)
+        {
+            cum += histogram[(size_t) b];
+            if (cum * 2 >= total)
+                return ((float) b + 0.5f) * binWidth;
+        }
+        return (float) numBins * binWidth;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "DYNAMICS");
+        const float median = medianPsr();
+        drawCornerNote (g, panel, t, median >= 0.0f ? "TYPICAL PSR " + juce::String (median, 1) + " DB" : juce::String ("PLAY TO MEASURE"));
+
+        auto area = panel.reduced (12.0f, 0.0f).withTrimmedTop (28.0f).withTrimmedBottom (10.0f);
+        const bool side = area.getWidth() > area.getHeight() * 1.6f;
+        auto numbers = side ? area.removeFromRight (juce::jmin (210.0f, area.getWidth() * 0.42f))
+                            : area.removeFromBottom (juce::jmin (64.0f, area.getHeight() * 0.42f));
+        if (side)
+            area.removeFromRight (12.0f);
+        else
+            area.removeFromBottom (6.0f);
+
+        drawHistogram (g, area, median);
+        drawNumbers (g, numbers, side);
+    }
+
+    juce::String getTooltip() override
+    {
+        if (! ui.tooltips)
+            return {};
+        const auto p = getMouseXYRelative().toFloat();
+        for (const auto& c : cells)
+            if (c.area.contains (p))
+                return c.tip;
+        return help::panel (pDynamics);
+    }
+
+private:
+    struct Readings
+    {
+        float psr = -1.0f, crest = -1.0f, plr = -1.0f, samplePeak = -120.0f, rms = -120.0f, dc = 0.0f;
+        uint32_t clips = 0;
+        bool operator== (const Readings& o) const
+        {
+            auto same = [] (float a, float b) { return std::abs (a - b) < 0.05f; };
+            return same (psr, o.psr) && same (crest, o.crest) && same (plr, o.plr) && same (samplePeak, o.samplePeak)
+                && same (rms, o.rms) && std::abs (dc - o.dc) < 1.0e-5f && clips == o.clips;
+        }
+    };
+
+    struct Cell { juce::Rectangle<float> area; juce::String tip; };
+
+    static float readDiff (const std::atomic<float>& a, const std::atomic<float>& b, float floorA, float floorB)
+    {
+        const float x = a.load (std::memory_order_relaxed), y = b.load (std::memory_order_relaxed);
+        return x > floorA && y > floorB ? x - y : -1.0f;
+    }
+
+    void drawHistogram (juce::Graphics& g, juce::Rectangle<float> r, float median)
+    {
+        const auto& t = ui.theme;
+        if (r.getHeight() < 30.0f || r.getWidth() < 60.0f)
+            return;
+
+        auto labels = r.removeFromBottom (12.0f);
+        const float maxPsr = 20.0f;
+        const int bins = (int) (maxPsr / binWidth);
+        auto xFor = [&] (float psr) { return r.getX() + r.getWidth() * juce::jlimit (0.0f, 1.0f, psr / maxPsr); };
+
+        // zones: squashed / dense / open
+        g.setColour (t.hot.withAlpha (0.06f));
+        g.fillRect (juce::Rectangle<float>::leftTopRightBottom (r.getX(), r.getY(), xFor (6.0f), r.getBottom()));
+        g.setColour (t.warn.withAlpha (0.05f));
+        g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xFor (6.0f), r.getY(), xFor (9.0f), r.getBottom()));
+
+        g.setFont (capsFont (9.0f));
+        g.setColour (t.dim);
+        for (int db = 0; db <= 20; db += 4)
+        {
+            const float x = xFor ((float) db);
+            g.setColour (t.line.withAlpha (0.6f));
+            g.fillRect (x, r.getY(), 1.0f, r.getHeight());
+            g.setColour (t.dim);
+            g.drawText (juce::String (db), juce::Rectangle<float> (x - 14.0f, labels.getY(), 28.0f, 12.0f), juce::Justification::centred, false);
+        }
+        g.drawText ("SQUASHED", r.withWidth (xFor (6.0f) - r.getX()).removeFromTop (12.0f).reduced (3.0f, 0.0f), juce::Justification::centredLeft, false);
+        g.drawText ("OPEN", r.removeFromTop (12.0f).reduced (3.0f, 0.0f), juce::Justification::centredRight, false);
+
+        uint32_t peak = 1;
+        for (int b = 0; b < bins; ++b)
+            peak = juce::jmax (peak, histogram[(size_t) b]);
+        if (total == 0)
+        {
+            g.setColour (t.dim);
+            g.setFont (uiFont (11.0f));
+            g.drawText ("PSR over the song appears here", r, juce::Justification::centred, false);
+            return;
+        }
+
+        const float w = r.getWidth() / (float) bins;
+        for (int b = 0; b < bins; ++b)
+        {
+            const uint32_t n = histogram[(size_t) b] + (b == bins - 1 ? overflow (bins) : 0u);
+            if (n == 0)
+                continue;
+            const float psr = ((float) b + 0.5f) * binWidth;
+            const float h = r.getHeight() * juce::jmin (1.0f, (float) n / (float) peak);
+            g.setColour ((psr < 6.0f ? t.hot : (psr < 9.0f ? t.warn : t.a)).withAlpha (0.85f));
+            g.fillRect (r.getX() + w * (float) b + 0.5f, r.getBottom() - h, juce::jmax (1.0f, w - 1.0f), h);
+        }
+
+        if (median >= 0.0f)
+        {
+            g.setColour (t.text);
+            g.fillRect (xFor (median) - 0.5f, r.getY(), 1.5f, r.getHeight());
+        }
+        if (shown.psr >= 0.0f)   // live PSR
+        {
+            const float x = xFor (shown.psr);
+            juce::Path p;
+            p.addTriangle (x - 4.0f, r.getBottom() + 1.0f, x + 4.0f, r.getBottom() + 1.0f, x, r.getBottom() - 6.0f);
+            g.setColour (t.text);
+            g.fillPath (p);
+        }
+    }
+
+    uint32_t overflow (int bins) const
+    {
+        uint32_t n = 0;
+        for (int b = bins; b < numBins; ++b)
+            n += histogram[(size_t) b];
+        return n;
+    }
+
+    void drawNumbers (juce::Graphics& g, juce::Rectangle<float> r, bool side)
+    {
+        const auto& t = ui.theme;
+        cells.clear();
+        const float dcPercent = shown.dc * 100.0f;
+        struct Item { const char* label; juce::String value; juce::Colour colour; const char* tip; };
+        const Item items[] = {
+            { "PSR NOW", shown.psr >= 0.0f ? juce::String (shown.psr, 1) + " dB" : juce::String ("--"),
+              shown.psr >= 0.0f && shown.psr < 6.0f ? t.hot : t.text,
+              "PSR now: true peak of the last 3 seconds minus short-term loudness. The triangle under the histogram." },
+            { "CREST", shown.crest >= 0.0f ? juce::String (shown.crest, 1) + " dB" : juce::String ("--"), t.text,
+              "Crest factor: sample peak minus RMS over the last 3 seconds. A sine wave is 3 dB; open mixes 12-18 dB; loud masters 6-9 dB." },
+            { "PLR", shown.plr >= 0.0f ? juce::String (shown.plr, 1) + " dB" : juce::String ("--"), t.text,
+              "PLR: highest true peak minus integrated loudness, over the whole measurement." },
+            { "SAMPLE PEAK", formatLevel (shown.samplePeak, -100.0f) + (shown.samplePeak > -100.0f ? " dB" : ""),
+              shown.samplePeak > -0.01f ? t.hot : t.text,
+              "Sample peak: the highest sample value since reset, in dBFS. Unlike true peak, it ignores peaks between samples." },
+            { "RMS 3 S", formatLevel (shown.rms, -100.0f) + (shown.rms > -100.0f ? " dB" : ""), t.text,
+              "RMS: unweighted average level of the last 3 seconds, in dBFS (a full-scale sine reads -3 dB)." },
+            { "DC OFFSET", dcPercent < 0.001f ? juce::String ("none") : juce::String (dcPercent, 3) + "%",
+              shown.dc > 0.01f ? t.hot : (shown.dc > 0.001f ? t.warn : t.text),
+              "DC offset: how far the waveform's average sits from zero. Anything over 0.1% wastes headroom; a high-pass filter removes it." },
+            { "CLIPS", shown.clips == 0 ? juce::String ("0") : juce::String ((int) shown.clips), shown.clips > 0 ? t.hot : t.text,
+              "Clips: passages since reset where three or more samples in a row hit full scale, or a sample went over it." },
+        };
+        const int n = (int) std::size (items);
+        const int columns = side ? 1 : 4;
+        const int rowsCount = (n + columns - 1) / columns;
+        const float cw = r.getWidth() / (float) columns, ch = r.getHeight() / (float) rowsCount;
+        const float fs = juce::jlimit (10.0f, 13.0f, ch * 0.62f);
+        for (int i = 0; i < n; ++i)
+        {
+            auto cell = juce::Rectangle<float> (r.getX() + cw * (float) (i % columns), r.getY() + ch * (float) (i / columns), cw, ch);
+            cells.push_back ({ cell, items[i].tip });
+            auto label = side ? cell.removeFromLeft (cell.getWidth() * 0.5f) : cell.removeFromLeft (juce::jmin (76.0f, cell.getWidth() * 0.55f));
+            g.setColour (t.dim);
+            g.setFont (capsFont (9.0f));
+            g.drawText (items[i].label, label, juce::Justification::centredLeft, true);
+            g.setColour (items[i].colour);
+            g.setFont (uiFont (fs, true));
+            g.drawText (items[i].value, cell, side ? juce::Justification::centredRight : juce::Justification::centredLeft, true);
+        }
+    }
+
+    Ui& ui;
+    LoudnessMeter& meter;
+    std::array<uint32_t, numBins> histogram {};
+    uint32_t total = 0, processed = 0, seenStart = 0xffffffffu;
+    Readings shown;
+    std::vector<Cell> cells;
+};
+
+//==============================================================================
+/** Tonal balance: six broad bands of the average spectrum against a target
+    range, from a reference or a rough genre curve. */
+class TonalView final : public juce::Component,
+                        public juce::TooltipClient
+{
+public:
+    explicit TonalView (Ui& u) : ui (u)        { setOpaque (true); }
+
+    void refresh()
+    {
+        if (ui.assessment.version != shownVersion)
+        {
+            shownVersion = ui.assessment.version;
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto& a = ui.assessment;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "TONAL BALANCE");
+        drawCornerNote (g, panel, t, a.hasTarget ? "VS " + a.targetName.toUpperCase() : juce::String());
+
+        auto area = panel.reduced (12.0f, 0.0f).withTrimmedTop (28.0f).withTrimmedBottom (8.0f);
+        auto labels = area.removeFromBottom (14.0f);
+        auto values = area.removeFromTop (14.0f);
+        constexpr float span = 12.0f;   // dB either side of the target
+        auto yFor = [&] (float db) { return area.getCentreY() - area.getHeight() * 0.5f * juce::jlimit (-1.0f, 1.0f, db / span); };
+
+        g.setColour (t.line.withAlpha (0.7f));
+        g.fillRect (area.getX(), area.getCentreY(), area.getWidth(), 1.0f);
+        g.setFont (capsFont (8.5f));
+        for (float db : { -6.0f, 6.0f })
+        {
+            g.setColour (t.line.withAlpha (0.35f));
+            g.fillRect (area.getX(), yFor (db), area.getWidth(), 1.0f);
+        }
+
+        columns.clear();
+        const float cw = area.getWidth() / (float) tonal::numBands;
+        for (int b = 0; b < tonal::numBands; ++b)
+        {
+            const auto col = juce::Rectangle<float> (area.getX() + cw * (float) b, area.getY(), cw, area.getHeight());
+            columns.push_back (col.withY (panel.getY()).withBottom (labels.getBottom()));
+            const auto inner = col.reduced (juce::jmin (12.0f, cw * 0.18f), 0.0f);
+            const float target = a.hasTarget ? a.target[(size_t) b] : 0.0f;
+            const float tol = a.hasTarget ? a.tolerance[(size_t) b] : 0.0f;
+
+            if (a.hasTarget)
+            {
+                // the target range, drawn relative to the middle line
+                const float top = yFor (tol), bottom = yFor (-tol);
+                g.setColour (t.text.withAlpha (0.07f));
+                g.fillRoundedRectangle (inner.withTop (top).withBottom (bottom), 3.0f);
+                g.setColour (t.text.withAlpha (0.18f));
+                g.drawRoundedRectangle (inner.withTop (top).withBottom (bottom), 3.0f, 1.0f);
+            }
+
+            g.setFont (capsFont (9.0f));
+            g.setColour (t.dim);
+            g.drawText (cw < 64.0f ? tonal::bands()[(size_t) b].shortName : juce::String (tonal::bands()[(size_t) b].name).toUpperCase(),
+                        labels.withX (col.getX()).withWidth (cw), juce::Justification::centred, false);
+
+            if (! a.hasLevels)
+                continue;
+
+            const float d = a.levels[(size_t) b] - target;
+            const float outside = std::abs (d) - tol;
+            const auto c = ! a.hasTarget ? t.a : (outside <= 0.0f ? t.a : (outside <= 3.0f || ! a.targetIsReference ? t.warn : t.hot));
+            const float y = yFor (d);
+            g.setColour (c.withAlpha (0.35f));
+            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (inner.getCentreX() - 1.5f, juce::jmin (y, area.getCentreY()),
+                                                                    inner.getCentreX() + 1.5f, juce::jmax (y, area.getCentreY())));
+            g.setColour (c);
+            g.fillRoundedRectangle (inner.getX(), y - 2.5f, inner.getWidth(), 5.0f, 2.5f);
+
+            g.setFont (uiFont (11.0f, true));
+            g.drawText ((d >= 0.0f ? "+" : "") + juce::String (d, 1), values.withX (col.getX()).withWidth (cw), juce::Justification::centred, false);
+        }
+
+        if (! a.hasLevels)
+        {
+            g.setColour (t.dim);
+            g.setFont (uiFont (11.5f));
+            g.drawText ("Play a few seconds of the track", area, juce::Justification::centred, false);
+        }
+    }
+
+    juce::String getTooltip() override
+    {
+        if (! ui.tooltips)
+            return {};
+        const auto p = getMouseXYRelative().toFloat();
+        const auto& a = ui.assessment;
+        for (int b = 0; b < (int) columns.size(); ++b)
+            if (columns[(size_t) b].contains (p) && a.hasLevels)
+            {
+                const auto& band = tonal::bands()[(size_t) b];
+                juce::String tip;
+                tip << band.name << " (" << formatFrequency (band.lo) << " - " << formatFrequency (band.hi) << "): ";
+                if (a.hasTarget)
+                {
+                    const float d = a.levels[(size_t) b] - a.target[(size_t) b];
+                    tip << juce::String (std::abs (d), 1) << " dB " << (d >= 0.0f ? "above " : "below ") << a.targetName
+                        << ", which allows +/-" << juce::String (a.tolerance[(size_t) b], 1) << " dB here.";
+                }
+                else
+                {
+                    tip << juce::String (a.levels[(size_t) b], 1) << " dB against the middle of the spectrum.";
+                }
+                return tip;
+            }
+        return help::panel (pTonal);
+    }
+
+private:
+    Ui& ui;
+    std::vector<juce::Rectangle<float>> columns;
+    int shownVersion = -1;
 };
 
 } // namespace af

@@ -33,6 +33,8 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "vuref",       "0 VU",          "Meters",     { "-14 dBFS", "-18 dBFS", "-20 dBFS" }, 1 },
         { "lowfreq",     "Mono check below", "Meters",  { "80 Hz", "120 Hz", "150 Hz", "200 Hz" }, 1 },
         { "historyspan", "Loudness history", "Meters",  { "1 min", "2 min", "5 min", "Whole song" }, 1 },
+        { "checkprofile", "Check for",     "Checks",    { "Mix", "Streaming master", "Loud master", "Broadcast" }, 1 },
+        { "tonaltarget", "Tonal target",   "Checks",    { "Reference, else Balanced", "Balanced", "Bass heavy", "Warm", "Bright" }, 0 },
 
         { "showspectrum", "Spectrum",        "Panels", { "Off", "On" }, 1 },
         { "showfield",    "Stereo field",    "Panels", { "Off", "On" }, 1 },
@@ -46,6 +48,9 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "showstreaming", "Streaming",      "Panels", { "Off", "On" }, 0 },
         { "showgonio",    "Goniometer",      "Panels", { "Off", "On" }, 0 },
         { "showphase",    "Phase by frequency", "Panels", { "Off", "On" }, 0 },
+        { "showchecks",   "Mastering checks", "Panels", { "Off", "On" }, 0 },
+        { "showdynamics", "Dynamics",        "Panels", { "Off", "On" }, 0 },
+        { "showtonal",    "Tonal balance",   "Panels", { "Off", "On" }, 0 },
 
         { "poptop",       "Keep on top",     "Pop-out windows", { "Off", "On" }, 1 },
     }};
