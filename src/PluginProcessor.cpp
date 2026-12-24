@@ -31,6 +31,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "wavecolour",  "Waveform colour", "Meters",   { "Spectral", "Theme" }, 0 },
         { "scopetime",   "Oscilloscope",  "Meters",     { "5 ms", "20 ms", "50 ms", "100 ms" }, 1 },
         { "vuref",       "0 VU",          "Meters",     { "-14 dBFS", "-18 dBFS", "-20 dBFS" }, 1 },
+        { "meterscale",  "Level meters",  "Meters",     { "True peak", "K-20", "K-14", "K-12" }, 0 },
         { "lowfreq",     "Mono check below", "Meters",  { "80 Hz", "120 Hz", "150 Hz", "200 Hz" }, 1 },
         { "historyspan", "Loudness history", "Meters",  { "1 min", "2 min", "5 min", "Whole song" }, 1 },
         { "checkprofile", "Check for",     "Checks",    { "Mix", "Streaming master", "Loud master", "Broadcast" }, 1 },

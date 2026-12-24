@@ -222,6 +222,7 @@ void runDetailChecks()
         check ("sine: clips", (double) m.clips.load(), 0.0, 0.0);
         check ("sine: DC offset (%)", m.dcOffset.load() * 100.0, 0.0, 0.01);
         check ("sine: overall correlation", m.correlationOverall.load(), 1.0, 0.001);
+        check ("sine -6 dBFS: K-system RMS", m.rmsDb[0].load(), -9.03, 0.05);
     }
     {   // DC: a 1% offset on both channels
         auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
@@ -740,6 +741,7 @@ bool renderSnapshot (const juce::StringArray& args)
                 processor.setSetting (setting, 1);
             for (auto setting : { af::sShowSpectrogram, af::sShowWaveform, af::sShowField })
                 processor.setSetting (setting, 0);
+            processor.setSetting (af::sMeterScale, 2);   // K-14
             auto& ws = view->getWorkspace();
             ws.applySettings();
             for (int b = 0; b < 1000; ++b)

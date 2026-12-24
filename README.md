@@ -71,6 +71,11 @@ These three are off by default; switch them on from the top bar.
 
 ![All nine panels](docs/panels.png)
 
+**K-system meters** – Settings → Meters → Level meters switches the level meters from true
+peak to K-20, K-14 or K-12: average (RMS) level with 0 at -20, -14 or -12 dBFS, amber up to +4
+and red above, with each channel's peak as a thin line. The highest true peak since reset is
+shown above the bars in every mode.
+
 **Mastering checks** – a checklist of the whole measurement, each item passed, worth a look or
 failed, with a line of advice: loudness, true peak, clipping, dynamics (PLR), loudness range, mono
 compatibility, low end, balance, DC offset and tonal balance. **Check for** (click the panel's

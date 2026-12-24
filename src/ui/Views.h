@@ -1204,18 +1204,32 @@ class LevelView final : public juce::Component,
 public:
     LevelView (Ui& u, LoudnessMeter& m) : ui (u), meter (m)    { setOpaque (true); }
 
-    juce::String getTooltip() override         { return ui.tooltips ? help::panel (pLevels) : ""; }
+    juce::String getTooltip() override
+    {
+        if (! ui.tooltips)
+            return {};
+        if (ui.meterScale == 0)
+            return help::panel (pLevels);
+        return juce::String ("K-system meters: average (RMS) level of the left and right channels, with 0 at ")
+             + juce::String (kZero()) + " dBFS; the thin line on each bar is its true peak. Sit around 0 with peaks in "
+               "the amber, rarely the red. The number at the top is the highest true peak since reset. "
+               "Change the scale in Settings > Meters.";
+    }
 
     /** Repaints only when a bar moved by a visible amount. */
     void refresh()
     {
-        const float l = meter.peakDb[0].load (std::memory_order_relaxed);
-        const float r = meter.peakDb[1].load (std::memory_order_relaxed);
-        const float h = meter.truePeakMax.load (std::memory_order_relaxed);
-
-        if (std::abs (l - shown[0]) > 0.15f || std::abs (r - shown[1]) > 0.15f || std::abs (h - shown[2]) > 0.05f)
+        const bool k = ui.meterScale != 0;
+        float next[5] = { meter.peakDb[0].load (std::memory_order_relaxed), meter.peakDb[1].load (std::memory_order_relaxed),
+                          meter.truePeakMax.load (std::memory_order_relaxed),
+                          k ? meter.rmsDb[0].load (std::memory_order_relaxed) : -200.0f,
+                          k ? meter.rmsDb[1].load (std::memory_order_relaxed) : -200.0f };
+        bool changed = std::abs (next[2] - shown[2]) > 0.05f;
+        for (int i : { 0, 1, 3, 4 })
+            changed = changed || std::abs (next[i] - shown[i]) > 0.15f;
+        if (changed)
         {
-            shown[0] = l; shown[1] = r; shown[2] = h;
+            std::copy (std::begin (next), std::end (next), std::begin (shown));
             repaint();
         }
     }
@@ -1225,28 +1239,67 @@ public:
         const auto& t = ui.theme;
         const auto panel = drawPanel (g, getLocalBounds(), t);
         auto area = panel.reduced (0.0f, 10.0f);
+        const bool k = ui.meterScale != 0;
+        const bool roomy = panel.getWidth() >= 52.0f;
+
+        // highest true peak since reset, at the top
+        g.setFont (uiFont (roomy ? 10.5f : 9.0f, true));
+        g.setColour (shown[2] > -1.0f ? t.hot : t.dim);
+        g.drawText (shown[2] > -100.0f ? juce::String (shown[2], 1) : juce::String ("--"), area.removeFromTop (14.0f),
+                    juce::Justification::centred, false);
+        if (k)
+        {
+            g.setFont (capsFont (8.5f));
+            g.setColour (t.dim);
+            g.drawText ("K-" + juce::String (-kZero()), area.removeFromTop (12.0f), juce::Justification::centred, false);
+        }
+        area.removeFromTop (4.0f);
 
         g.setFont (capsFont (9.0f));
         g.setColour (t.dim);
         auto labels = area.removeFromBottom (12.0f);
         const float barW = juce::jlimit (5.0f, 18.0f, panel.getWidth() * 0.14f), gap = barW;
-        const float x0 = area.getCentreX() - barW - gap * 0.5f;
+        const float ticksW = roomy ? 18.0f : 0.0f;
+        const float x0 = area.getCentreX() - barW - gap * 0.5f + ticksW * 0.5f;
+        const auto scaleArea = juce::Rectangle<float> (x0, area.getY(), barW * 2.0f + gap, area.getHeight() - 6.0f);
+
+        if (roomy)
+        {
+            g.setFont (uiFont (8.5f));
+            for (float mark : k ? std::initializer_list<float> { 4.0f, 0.0f, -10.0f, -20.0f } : std::initializer_list<float> { 0.0f, -6.0f, -12.0f, -24.0f, -48.0f })
+            {
+                const float y = yFor (scaleArea, k ? mark + kZero() : mark);
+                g.setColour (t.dim);
+                g.drawText ((mark > 0.0f ? "+" : "") + juce::String ((int) mark), juce::Rectangle<float> (x0 - ticksW - 4.0f, y - 6.0f, ticksW, 12.0f),
+                            juce::Justification::centredRight, false);
+                g.setColour (t.line.withAlpha (0.8f));
+                g.fillRect (x0 - 3.0f, y, 2.0f, 1.0f);
+            }
+        }
 
         const juce::ColourGradient fill (t.a, 0.0f, area.getBottom(), t.b, 0.0f, area.getY(), false);
 
         for (int ch = 0; ch < 2; ++ch)
         {
-            const auto bar = juce::Rectangle<float> (x0 + (float) ch * (barW + gap), area.getY(), barW, area.getHeight() - 6.0f);
+            const auto bar = juce::Rectangle<float> (x0 + (float) ch * (barW + gap), scaleArea.getY(), barW, scaleArea.getHeight());
             g.setColour (t.line.withAlpha (0.7f));
             g.fillRoundedRectangle (bar, 2.5f);
 
-            const float y = yFor (bar, shown[ch]);
+            const float level = k ? shown[3 + ch] : shown[ch];
+            const float y = yFor (bar, level);
             if (y < bar.getBottom() - 0.5f)
             {
                 g.setGradientFill (fill);
                 g.fillRoundedRectangle (bar.withTop (y), 2.5f);
 
-                const float hotY = yFor (bar, -1.0f);
+                // K-system: amber from 0 to +4, red above; true peak: red above -1 dBTP
+                const float warnY = yFor (bar, k ? kZero() : -1.0f);
+                const float hotY = k ? yFor (bar, kZero() + 4.0f) : warnY;
+                if (k && y < warnY)
+                {
+                    g.setColour (t.warn);
+                    g.fillRect (bar.withTop (juce::jmax (y, hotY)).withBottom (warnY));
+                }
                 if (y < hotY)
                 {
                     g.setColour (t.hot);
@@ -1254,28 +1307,45 @@ public:
                 }
             }
 
+            if (k && shown[ch] > -60.0f)   // the peak of this channel as a thin line
+            {
+                g.setColour (shown[ch] > -1.0f ? t.hot : t.text.withAlpha (0.8f));
+                g.fillRect (bar.getX(), yFor (bar, shown[ch]) - 0.75f, bar.getWidth(), 1.5f);
+            }
+
             g.setColour (t.dim);
+            g.setFont (capsFont (9.0f));
             g.drawText (ch == 0 ? "L" : "R", juce::Rectangle<float> (bar.getCentreX() - 6.0f, labels.getY(), 12.0f, 12.0f),
                         juce::Justification::centred, false);
         }
 
-        if (shown[2] > -60.0f)
+        if (k)   // the K-system 0 across both bars
         {
-            const auto span = juce::Rectangle<float> (x0, area.getY(), barW * 2.0f + gap, area.getHeight() - 6.0f);
+            g.setColour (t.text.withAlpha (0.45f));
+            g.fillRect (scaleArea.getX() - 2.0f, yFor (scaleArea, kZero()) - 0.5f, scaleArea.getWidth() + 4.0f, 1.0f);
+        }
+
+        if (! k && shown[2] > -60.0f)
+        {
             g.setColour (shown[2] > -1.0f ? t.hot : t.text);
-            g.fillRect (span.getX() - 2.0f, yFor (span, shown[2]) - 0.75f, span.getWidth() + 4.0f, 1.5f);
+            g.fillRect (scaleArea.getX() - 2.0f, yFor (scaleArea, shown[2]) - 0.75f, scaleArea.getWidth() + 4.0f, 1.5f);
         }
     }
 
 private:
-    static float yFor (juce::Rectangle<float> bar, float db)
+    float kZero() const noexcept                { return std::array<float, 4> { 0.0f, -20.0f, -14.0f, -12.0f }[(size_t) juce::jlimit (0, 3, ui.meterScale)]; }
+
+    float yFor (juce::Rectangle<float> bar, float db) const
     {
-        return bar.getY() + bar.getHeight() * juce::jlimit (0.0f, 1.0f, (3.0f - db) / 63.0f);   // +3 .. -60 dB
+        // true peak: +3 .. -60 dBFS; K-system: 0 dBFS (or +4 over K-zero, whichever is higher) down to 40 dB below K-zero
+        const float top = ui.meterScale == 0 ? 3.0f : 0.0f;
+        const float bottom = ui.meterScale == 0 ? -60.0f : kZero() - 40.0f;
+        return bar.getY() + bar.getHeight() * juce::jlimit (0.0f, 1.0f, (top - db) / (top - bottom));
     }
 
     Ui& ui;
     LoudnessMeter& meter;
-    float shown[3] = { -200.0f, -200.0f, -200.0f };
+    float shown[5] = { -200.0f, -200.0f, -200.0f, -200.0f, -200.0f };
 };
 
 //==============================================================================

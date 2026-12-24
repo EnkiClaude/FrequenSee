@@ -126,6 +126,14 @@ public:
             for (int ch = 0; ch < 2; ++ch)
                 vuDb[ch].store (vuMs[ch] > 1.0e-12 ? (float) (10.0 * std::log10 (vuMs[ch])) : silence,
                                 std::memory_order_relaxed);
+
+            // K-system meters: RMS averaged over roughly 600 ms
+            const double k = 1.0 - std::exp (-dt / 0.2);
+            kMs[0] += k * (sLL * n - kMs[0]);
+            kMs[1] += k * ((channels > 1 ? sRR : sLL) * n - kMs[1]);
+            for (int ch = 0; ch < 2; ++ch)
+                rmsDb[ch].store (kMs[ch] > 1.0e-12 ? (float) (10.0 * std::log10 (kMs[ch])) : silence,
+                                 std::memory_order_relaxed);
         }
 
         if (blockSamplePeak > spMaxLin)
@@ -200,6 +208,7 @@ public:
     std::atomic<uint32_t> overs    { 0 };         // times the true peak went over -1 dBTP
     std::atomic<float> peakDb[2]   { { silence }, { silence } };
     std::atomic<float> vuDb[2]     { { silence }, { silence } };   // RMS level in dBFS, VU ballistics
+    std::atomic<float> rmsDb[2]    { { silence }, { silence } };   // RMS level in dBFS, ~600 ms (K-system)
     std::atomic<float> correlation { 1.0f };
     std::atomic<float> correlationMin { 1.0f };      // lowest smoothed correlation since reset
     std::atomic<float> correlationOverall { 1.0f };  // over everything since reset
@@ -581,6 +590,7 @@ private:
         // stereo statistics too, so nothing stale survives a change to mono
         smLL = smRR = smLR = 0.0;
         vuMs[0] = vuMs[1] = 0.0;
+        kMs[0] = kMs[1] = 0.0;
         correlation.store (1.0f); balance.store (0.0f); width.store (0.0f);
 
         momentary.store (silence);  shortTerm.store (silence);
@@ -625,6 +635,7 @@ private:
     float peakLin[2] = { 0.0f, 0.0f };
     double smLL = 0.0, smRR = 0.0, smLR = 0.0;
     double vuMs[2] = { 0.0, 0.0 };
+    double kMs[2] = { 0.0, 0.0 };
 
     // sample peak, RMS, DC offset, clipping and whole-measurement stereo statistics
     struct ClipState { int run = 0; bool counted = false; };

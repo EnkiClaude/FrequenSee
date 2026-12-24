@@ -121,6 +121,7 @@ struct Ui
     float rangeDb    = 90.0f;
     float targetLufs = -14.0f;
     int   historySpan = 1;      // 1 min, 2 min, 5 min, whole song
+    int   meterScale = 0;       // level meters: true peak, K-20, K-14, K-12
 
     // Reference spectrum (stereo sum, untilted dBFS per display point; empty = none)
     std::vector<float> reference;

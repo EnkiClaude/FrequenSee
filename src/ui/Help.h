@@ -127,6 +127,7 @@ inline const char* setting (const char* id)
         { "lowfreq",      "Upper edge of the low-end mono check. 120 Hz suits most music; use 80 Hz for wide sub-heavy styles, 150-200 Hz for club and vinyl masters." },
         { "checkprofile", "What the mastering checks judge against: a mix going to mastering (headroom, no limiting), a streaming master (target loudness, -1 dBTP), a loud club master, or broadcast delivery (EBU R128, tight tolerances)." },
         { "tonaltarget",  "Target for the tonal balance panel and check. A loaded reference is the best target; the genre curves are rough starting points." },
+        { "meterscale",   "Scale of the level meters. True peak shows inter-sample peaks in dBFS. K-20, K-14 and K-12 (Bob Katz's K-system) show average (RMS) level with 0 at -20, -14 or -12 dBFS and the peak as a thin line: aim to sit around 0 with peaks in the amber, rarely in the red. K-20 suits dynamic material, K-14 most pop and rock, K-12 broadcast and loud styles." },
         { "poptop",       "Keep popped-out panels above other windows, including your DAW." },
     };
     for (const auto& t : tips)

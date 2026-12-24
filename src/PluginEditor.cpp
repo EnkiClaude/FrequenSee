@@ -1244,6 +1244,8 @@ void Workspace::applySettings()
     ui.targetLufs = std::array<float, 6> { -9.0f, -14.0f, -16.0f, -23.0f, -24.0f, -11.0f }[(size_t) get (sTarget)];
     ui.referenceMatched = get (sRefMatch) != 0;
     ui.checkProfile = get (sCheckProfile);
+    ui.meterScale = get (sMeterScale);
+    levels.repaint();
     ui.tonalTarget = get (sTonalTarget);
     updateReferenceOffset();
 
