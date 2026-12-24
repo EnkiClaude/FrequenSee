@@ -572,6 +572,7 @@ struct SharedReference
     std::vector<float> db;
     juce::String name;
     float lufs = -120.0f;
+    juce::String path;      // the file, when it came from one
     uint32_t version = 0;   // 0: never set
 };
 
@@ -607,6 +608,7 @@ Workspace::Workspace (FrequenSeeProcessor& p)
         shared.db = processor.reference;
         shared.name = processor.referenceName;
         shared.lufs = processor.referenceLufs;
+        shared.path = processor.referencePath;
         ++shared.version;
     }
     syncReference();
@@ -647,12 +649,13 @@ void Workspace::captureReference()
         applyReference (std::move (db), "captured", processor.meter.integrated.load());
 }
 
-void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs)
+void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path)
 {
     auto& shared = sharedReference();
     shared.db = std::move (db);
     shared.name = name;
     shared.lufs = lufs;
+    shared.path = path;
     ++shared.version;
     setReferenceStatus ({}, false);
     syncReference();
@@ -664,6 +667,7 @@ void Workspace::clearReference()
     shared.db.clear();
     shared.name = {};
     shared.lufs = -120.0f;
+    shared.path = {};
     ++shared.version;
     syncReference();
 }
@@ -681,10 +685,10 @@ public:
         if (threadShouldExit())
             return;
 
-        juce::MessageManager::callAsync ([weak = owner, result, name = file.getFileName()]
+        juce::MessageManager::callAsync ([weak = owner, result, f = file]
         {
             if (weak != nullptr)
-                weak->referenceLoaded (*result, name);
+                weak->referenceLoaded (*result, f);
         });
     }
 
@@ -703,8 +707,9 @@ void Workspace::loadReferenceFile (const juce::File& file)
     loader->startThread (juce::Thread::Priority::low);
 }
 
-void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::String& name)
+void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::File& file)
 {
+    const auto name = file.getFileName();
     if (loader != nullptr)
     {
         loader->stopThread (1000);   // already finished: this only joins it
@@ -712,7 +717,7 @@ void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::St
     }
 
     if (result.ok)
-        applyReference (result.db, name, result.lufs);
+        applyReference (result.db, name, result.lufs, file.getFullPathName());
     else
         setReferenceStatus ("could not use " + name + ": " + result.error, true);
 }
@@ -742,7 +747,7 @@ void Workspace::chooseReferenceFile()
 void Workspace::adoptRestoredReference()
 {
     std::vector<float> db;
-    juce::String name;
+    juce::String name, path;
     float lufs = -120.0f;
     {
         const juce::ScopedLock lock (processor.stateLock);
@@ -751,8 +756,9 @@ void Workspace::adoptRestoredReference()
         db = processor.reference;
         name = processor.referenceName;
         lufs = processor.referenceLufs;
+        path = processor.referencePath;
     }
-    applyReference (std::move (db), name, lufs);
+    applyReference (std::move (db), name, lufs, path);
 }
 
 void Workspace::syncReference()
@@ -767,10 +773,18 @@ void Workspace::syncReference()
         processor.reference = shared.db;
         processor.referenceName = shared.name;
         processor.referenceLufs = shared.lufs;
+        processor.referencePath = shared.path;
     }
     ui.reference = shared.db;
     ui.referenceName = shared.name;
     ui.referenceLufs = shared.lufs;
+    if (ui.referencePath != shared.path)
+    {
+        // a different reference: stop listening to the old one
+        processor.listenReference.store (false);
+        processor.referencePlayer.clear();
+    }
+    ui.referencePath = shared.path;
     updateReferenceOffset();
     spectrum.repaint();
     if (editor != nullptr)
@@ -857,6 +871,43 @@ void Workspace::exportFile (int what)
                                 fail (f);
                         });
     }
+}
+
+bool Workspace::canListenToReference() const
+{
+    return ui.referencePath.isNotEmpty() && juce::File (ui.referencePath).existsAsFile();
+}
+
+bool Workspace::isListeningToReference() const
+{
+    return processor.listenReference.load();
+}
+
+float Workspace::referencePlaybackGain() const
+{
+    const float i = processor.meter.integrated.load();
+    return ui.referenceMatched && i > -70.0f && ui.referenceLufs > -70.0f ? i - ui.referenceLufs : 0.0f;
+}
+
+void Workspace::toggleReferenceListen()
+{
+    if (processor.listenReference.load())
+    {
+        processor.listenReference.store (false);
+    }
+    else if (canListenToReference())
+    {
+        const juce::File file (ui.referencePath);
+        if (processor.referencePlayer.getFile() != file && ! processor.referencePlayer.load (file))
+        {
+            setReferenceStatus ("could not play " + file.getFileName(), true);
+            return;
+        }
+        processor.referenceGainDb.store (referencePlaybackGain());
+        processor.listenReference.store (true);
+    }
+    if (editor != nullptr)
+        editor->resized();
 }
 
 void Workspace::updateAssessment()
@@ -1045,6 +1096,8 @@ void Workspace::showReferenceMenu (juce::Component& target)
     menu.addItem (5, "Load reference file...");
     menu.addItem (2, "Clear reference", hasReference());
     menu.addSeparator();
+    menu.addItem (6, canListenToReference() ? "Listen to the reference (A/B)" : "Listen to the reference (load a file first)",
+                  canListenToReference(), isListeningToReference());
     menu.addItem (3, "Match level to this track", true, processor.getSetting (sRefMatch) != 0);
     menu.addItem (4, "Restart this track's average");
 
@@ -1057,6 +1110,7 @@ void Workspace::showReferenceMenu (juce::Component& target)
                             if (result == 2) weak->clearReference();
                             if (result == 4) weak->ui.engine.resetAverage();
                             if (result == 5) weak->chooseReferenceFile();
+                            if (result == 6) weak->toggleReferenceListen();
                             if (result == 3)
                             {
                                 weak->processor.setSetting (sRefMatch, weak->processor.getSetting (sRefMatch) != 0 ? 0 : 1);
@@ -1071,6 +1125,7 @@ Workspace::~Workspace()
     // Never leave the output turned down with no window open to show it.
     processor.audition.on.store (false);
     processor.audition.service.store (-1);
+    processor.listenReference.store (false);
     if (loader != nullptr)
         loader->stopThread (4000);
     if (&tooltipWindow->getLookAndFeel() == &lookAndFeel)
@@ -1308,6 +1363,7 @@ void Workspace::advanceFrame (float dt)
         streaming.refresh();
         history.refresh();
         updateAssessment();
+        processor.referenceGainDb.store (referencePlaybackGain());
         checks.refresh();
         tonalView.refresh();
         dynamics.refresh();
@@ -1466,12 +1522,13 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
+    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &abButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
         addAndMakeVisible (c);
     addChildComponent (settingsPanel);
 
     resetButton.onClick = [this] { workspace.resetMeasurement(); };
     refButton.onClick = [this] { workspace.showReferenceMenu (refButton); };
+    abButton.onClick = [this] { workspace.toggleReferenceListen(); };
     freezeButton.setActive (workspace.frozen);
     freezeButton.onClick = [this]
     {
@@ -1576,6 +1633,12 @@ void FrequenSeeEditor::filesDropped (const juce::StringArray& files, int, int)
 
 void FrequenSeeEditor::paintOverChildren (juce::Graphics& g)
 {
+    if (workspace.isListeningToReference())
+    {
+        // a strip across the top: what you hear is not this track
+        g.setColour (ui.theme.warn);
+        g.fillRect (getLocalBounds().removeFromTop (3));
+    }
     if (! dropHover)
         return;
 
@@ -1640,9 +1703,15 @@ void FrequenSeeEditor::resized()
     settingsButton.setBounds (header.removeFromRight (78));
     freezeButton.setBounds (header.removeFromRight (64));
     resetButton.setBounds (header.removeFromRight (56));
+    const bool canListen = workspace.canListenToReference(), listening = workspace.isListeningToReference();
+    abButton.setVisible (canListen || listening);
+    abButton.setBounds (abButton.isVisible() ? header.removeFromRight (52) : juce::Rectangle<int>());
+    abButton.setActive (listening);
+    abButton.setLabel (listening ? "B: REF" : "A/B");
     refButton.setBounds (header.removeFromRight (40));
     layoutButton.setBounds (header.removeFromRight (62));
     refButton.setActive (workspace.hasReference());
+    repaint (getLocalBounds().removeFromTop (3));
     toggles.setBounds (header.withTrimmedLeft (150).withTrimmedRight (10));
 
     settingsPanel.setBounds (area.removeFromRight (settingsPanel.preferredWidth (area.getHeight() - 4)).withTrimmedBottom (4));

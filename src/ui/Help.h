@@ -142,6 +142,7 @@ inline constexpr const char* moveHint     = "Drag here to move this panel; drop 
 inline constexpr const char* popOutHint   = "Pop this panel out into its own window. Close that window to put it back.";
 inline constexpr const char* resizeHint   = "Drag to resize.";
 inline constexpr const char* refButton    = "Reference spectrum: capture this track's average spectrum and compare against it in every FrequenSee in the session.";
+inline constexpr const char* abButton     = "A/B: switch between this track (A) and the reference file (B), played through the plugin at the same loudness when Match level is on. While the host plays, the reference follows the song position. The meters keep measuring this track; an amber strip along the top shows the reference is playing.";
 inline constexpr const char* resetButton  = "Restart the loudness measurement, maxima, overs and the average spectrum.";
 inline constexpr const char* freezeButton = "Freeze the displays to study them. Loudness keeps measuring.";
 inline constexpr const char* settingsBtn  = "All settings: appearance, analysis, meters, panels.";

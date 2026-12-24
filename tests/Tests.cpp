@@ -455,6 +455,42 @@ void runReferenceFileChecks()
 
     const auto missing = af::analyseReferenceFile (juce::File::createTempFile (".wav"));
     check ("reference file: unreadable file is refused", missing.ok ? 1.0 : 0.0, 0.0, 0.0);
+
+    // A/B: the processor plays the reference (48 kHz file, 44.1 kHz session) in place of
+    // its input, at the matching gain, and returns to the input when switched back.
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 6.0, [amp] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)); });
+        auto processor = std::make_unique<FrequenSeeProcessor>();
+        processor->setPlayConfigDetails (2, 2, 44100.0, 441);
+        processor->prepareToPlay (44100.0, 441);
+        const bool loaded = processor->referencePlayer.load (refFile);
+        check ("A/B: reference file opens for playback", loaded ? 1.0 : 0.0, 1.0, 0.0);
+        processor->referenceGainDb.store (-6.0f);
+        processor->listenReference.store (true);
+
+        juce::AudioBuffer<float> buffer (2, 441);
+        juce::MidiBuffer midi;
+        auto run = [&] (int blocks)
+        {
+            double rms = 0.0;
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < 441; ++i)
+                    buffer.setSample (0, i, 0.5f * (float) std::sin (twoPi * 200.0 * i / 441.0)), buffer.setSample (1, i, buffer.getSample (0, i));
+                processor->processBlock (buffer, midi);
+                if (b >= blocks - 50)
+                    rms += buffer.getRMSLevel (0, 0, 441) / 50.0;
+                juce::Thread::sleep (1);   // lets the read-ahead thread keep up in this fast loop
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms));
+        };
+        check ("A/B on: output is the reference at -6 dB (dBFS RMS)", run (200), -23.0 - 3.01 - 6.0, 0.3);
+        processor->listenReference.store (false);
+        check ("A/B off: output is the input again (dBFS RMS)", run (100), -9.03, 0.1);
+        processor.reset();
+        refFile.deleteFile();
+    }
 }
 
 /** A busy, deliberately "mix-like" test signal for the snapshot. */

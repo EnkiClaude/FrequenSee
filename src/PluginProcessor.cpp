@@ -86,13 +86,19 @@ bool FrequenSeeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) co
         && (in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo());
 }
 
-void FrequenSeeProcessor::prepareToPlay (double sampleRate, int)
+void FrequenSeeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     analysisRate.store (sampleRate);
     meter.prepare (sampleRate, juce::jmax (1, getTotalNumInputChannels()));
     waveform.prepare (sampleRate);
     auditionGain.reset (sampleRate, 0.05);
     auditionGain.setCurrentAndTargetValue (1.0f);
+    currentRate = sampleRate;
+    const int maxBlock = juce::jmax (512, samplesPerBlock);
+    referencePlayer.prepare (sampleRate, maxBlock);
+    referenceScratch.setSize (2, maxBlock);
+    abMix.reset (sampleRate, 0.03);
+    abMix.setCurrentAndTargetValue (listenReference.load() ? 1.0f : 0.0f);
     wasPlaying = false;
 }
 
@@ -128,6 +134,7 @@ void FrequenSeeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 {
     juce::ScopedNoDenormals noDenormals;
     analyse (buffer);   // measured before anything below
+    mixReference (buffer);
 
     // Normalisation preview: the output is turned to the chosen service's level
     // only while LISTEN is on; otherwise audio passes through untouched.
@@ -141,6 +148,47 @@ void FrequenSeeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             const float gain = auditionGain.getNextValue();
             for (int ch = 0; ch < channels; ++ch)
                 buffer.getWritePointer (ch)[i] *= gain;
+        }
+    }
+}
+
+/** A/B: crossfades the output to the reference file. The meters above have
+    already measured this track, so they keep showing it. */
+void FrequenSeeProcessor::mixReference (juce::AudioBuffer<float>& buffer) noexcept
+{
+    abMix.setTargetValue (listenReference.load (std::memory_order_relaxed) ? 1.0f : 0.0f);
+    if (! abMix.isSmoothing() && abMix.getTargetValue() <= 0.0f)
+        return;
+    if (buffer.getNumChannels() < 1)
+        return;
+
+    double hostSeconds = -1.0;
+    if (auto* head = getPlayHead())
+        if (auto position = head->getPosition())
+            if (position->getIsPlaying())
+                if (auto seconds = position->getTimeInSeconds())
+                    hostSeconds = juce::jmax (0.0, *seconds);
+
+    const float gain = juce::Decibels::decibelsToGain (referenceGainDb.load (std::memory_order_relaxed));
+    const int total = buffer.getNumSamples(), chunkMax = referenceScratch.getNumSamples();
+    float* out[2] = { buffer.getWritePointer (0), buffer.getWritePointer (buffer.getNumChannels() > 1 ? 1 : 0) };
+
+    for (int pos = 0; pos < total; pos += chunkMax)
+    {
+        const int n = juce::jmin (chunkMax, total - pos);
+        referenceScratch.clear (0, n);
+        float* ref[2] = { referenceScratch.getWritePointer (0), referenceScratch.getWritePointer (1) };
+        const bool ok = referencePlayer.render (ref, n, 1.0f, 1.0f,
+                                                hostSeconds < 0.0 ? -1.0 : hostSeconds + (double) pos / currentRate);
+        for (int i = 0; i < n; ++i)
+        {
+            const float m = abMix.getNextValue();
+            if (! ok)
+                continue;   // nothing to play: keep this track
+            const float a = 1.0f - m, b = m * gain;
+            out[0][pos + i] = out[0][pos + i] * a + ref[0][i] * b;
+            if (out[1] != out[0])
+                out[1][pos + i] = out[1][pos + i] * a + ref[1][i] * b;
         }
     }
 }
@@ -172,6 +220,8 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
         auto* r = xml.createNewChildElement ("Reference");
         r->setAttribute ("name", referenceName);
         r->setAttribute ("lufs", (double) referenceLufs);
+        if (referencePath.isNotEmpty())
+            r->setAttribute ("path", referencePath);
         r->addTextElement (values.joinIntoString (" "));
     }
     copyXmlToBinary (xml, dest);
@@ -197,8 +247,10 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
         reference.clear();
         referenceName = {};
         referenceLufs = -120.0f;
+        referencePath = {};
         if (auto* saved = xml->getChildByName ("Reference"))
         {
+            referencePath = saved->getStringAttribute ("path");
             referenceName = saved->getStringAttribute ("name");
             referenceLufs = (float) saved->getDoubleAttribute ("lufs", -120.0);
             auto values = juce::StringArray::fromTokens (saved->getAllSubText(), " ", {});

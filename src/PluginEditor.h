@@ -36,6 +36,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override   { if (contains (e.getPosition()) && onClick) onClick(); }
 
     void setActive (bool on)                            { active = on; repaint(); }
+    void setLabel (const juce::String& text)            { if (text != label) { label = text; repaint(); } }
 
     std::function<void()> onClick;
 
@@ -194,7 +195,13 @@ public:
     UserLayouts userLayouts;
 
     /** Makes `db` the session's reference (from a capture or a file). */
-    void applyReference (std::vector<float> db, const juce::String& name, float lufs);
+    void applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path = {});
+
+    /** A/B: play the reference file instead of this track, matched in loudness. */
+    bool canListenToReference() const;
+    bool isListeningToReference() const;
+    void toggleReferenceListen();
+    float referencePlaybackGain() const;
     bool hasReference() const                           { return ! ui.reference.empty(); }
     void showReferenceMenu (juce::Component& target);
 
@@ -222,7 +229,7 @@ private:
     void closePopout (int index);
     void syncReference();
     void adoptRestoredReference();
-    void referenceLoaded (const ReferenceAnalysis&, const juce::String& name);
+    void referenceLoaded (const ReferenceAnalysis&, const juce::File&);
     void setReferenceStatus (const juce::String&, bool isError);
     void updateReferenceOffset();
     void updateAssessment();
@@ -325,6 +332,7 @@ private:
     af::Ui& ui;
 
     af::HeaderButton layoutButton { ui, "LAYOUT", af::help::layoutButton };
+    af::HeaderButton abButton { ui, "A/B", af::help::abButton };
     af::HeaderButton refButton { ui, "REF", af::help::refButton }, resetButton { ui, "RESET", af::help::resetButton },
                      freezeButton { ui, "FREEZE", af::help::freezeButton }, settingsButton { ui, "SETTINGS", af::help::settingsBtn };
     af::PanelToggles toggles;

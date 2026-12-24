@@ -128,6 +128,7 @@ struct Ui
     bool  referenceMatched = false;
     juce::String referenceName;     // file name, or "captured"
     float referenceLufs = -120.0f;  // its integrated loudness, if known
+    juce::String referencePath;     // its file, for A/B listening; empty when captured
     juce::String referenceStatus;   // "analysing ..." or an error, shown in the spectrum
     bool  referenceStatusIsError = false;
 

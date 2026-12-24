@@ -114,6 +114,13 @@ and true peak every 100 ms since reset, for a spreadsheet) and **Save window sna
 3. **Match level** (on by default) shifts the reference to your track's level, so a louder
    reference shows differences in tone, not volume.
 
+4. **Listen (A/B)** – with a reference loaded from a file, click **A/B** in the top bar (or
+   **REF → Listen to the reference**) to hear the reference through the plugin instead of your
+   track, at the same loudness when Match level is on, so you compare by ear without the louder
+   one winning. While the host plays, the reference follows the song position (bar 1 lines up with
+   its start); an amber strip along the top shows when you are hearing it. The meters keep
+   measuring your track. Click again to go back; the switch crossfades in 30 ms.
+
 The reference is saved with the project. **RESET** restarts the loudness measurement and the
 average together.
 
