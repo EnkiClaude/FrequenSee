@@ -130,6 +130,8 @@ struct Ui
     juce::String referenceName;     // file name, or "captured"
     float referenceLufs = -120.0f;  // its integrated loudness, if known
     juce::String referencePath;     // its file, for A/B listening; empty when captured
+    SpectrumEngine::BandProfile referenceProfile;   // its width and dynamics per broad band
+    bool  hasReferenceProfile = false;
     juce::String referenceStatus;   // "analysing ..." or an error, shown in the spectrum
     bool  referenceStatusIsError = false;
 
@@ -139,7 +141,9 @@ struct Ui
     /** The measurement judged as a whole, updated a few times a second. */
     struct Assessment
     {
-        tonal::Levels levels {}, target {}, tolerance {};
+        tonal::Levels levels {}, target {}, tolerance {}, referenceLevels {};
+        SpectrumEngine::BandProfile profile;
+        bool hasProfile = false, hasReferenceLevels = false;
         bool hasLevels = false, hasTarget = false, targetIsReference = false;
         juce::String targetName;
         checks::Input input;

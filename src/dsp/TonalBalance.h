@@ -12,7 +12,7 @@ namespace af
 namespace tonal
 {
 
-constexpr int numBands = 6;
+constexpr int numBands = SpectrumEngine::profileBands;
 
 struct Band
 {

@@ -64,6 +64,11 @@ inline const char* panel (int index)
         "Tonal balance: the average spectrum since reset in six broad bands, against a target range (the "
         "shaded boxes). With a reference loaded the target is the reference; otherwise a rough genre curve "
         "chosen in Settings. Levels are relative, so loudness does not matter. Needs a few seconds of music.",
+        // reference compare
+        "Reference compare: this track against the reference in six broad bands. TONE is the level difference "
+        "(loudness matched), WIDTH the difference in stereo width (side share of the band), PUNCH the difference in "
+        "dynamics (how far the band's loud moments rise above its typical level). Zero means the same as the "
+        "reference. Measured since reset; load a reference file (REF or drop one on the window) to compare.",
     };
     return tips[index];
 }

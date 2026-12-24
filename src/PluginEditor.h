@@ -195,7 +195,8 @@ public:
     UserLayouts userLayouts;
 
     /** Makes `db` the session's reference (from a capture or a file). */
-    void applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path = {});
+    void applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path = {},
+                         const SpectrumEngine::BandProfile* profile = nullptr);
 
     /** A/B: play the reference file instead of this track, matched in loudness. */
     bool canListenToReference() const;
@@ -254,6 +255,7 @@ private:
     ChecksView checks { ui };
     DynamicsView dynamics;
     TonalView tonalView { ui };
+    CompareView compare { ui };
 
     std::array<std::unique_ptr<Window>, numPanels> windows;
 

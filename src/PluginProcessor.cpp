@@ -52,6 +52,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "showchecks",   "Mastering checks", "Panels", { "Off", "On" }, 0 },
         { "showdynamics", "Dynamics",        "Panels", { "Off", "On" }, 0 },
         { "showtonal",    "Tonal balance",   "Panels", { "Off", "On" }, 0 },
+        { "showcompare",  "Reference compare", "Panels", { "Off", "On" }, 0 },
 
         { "poptop",       "Keep on top",     "Pop-out windows", { "Off", "On" }, 1 },
     }};
@@ -223,6 +224,17 @@ void FrequenSeeProcessor::getStateInformation (juce::MemoryBlock& dest)
         r->setAttribute ("lufs", (double) referenceLufs);
         if (referencePath.isNotEmpty())
             r->setAttribute ("path", referencePath);
+        if (hasReferenceProfile)
+        {
+            juce::StringArray width, dynamics;
+            for (int b = 0; b < af::SpectrumEngine::profileBands; ++b)
+            {
+                width.add (juce::String (referenceProfile.width[b], 4));
+                dynamics.add (juce::String (referenceProfile.dynamics[b], 2));
+            }
+            r->setAttribute ("width", width.joinIntoString (" "));
+            r->setAttribute ("dynamics", dynamics.joinIntoString (" "));
+        }
         r->addTextElement (values.joinIntoString (" "));
     }
     copyXmlToBinary (xml, dest);
@@ -249,9 +261,23 @@ void FrequenSeeProcessor::setStateInformation (const void* data, int size)
         referenceName = {};
         referenceLufs = -120.0f;
         referencePath = {};
+        hasReferenceProfile = false;
         if (auto* saved = xml->getChildByName ("Reference"))
         {
             referencePath = saved->getStringAttribute ("path");
+            auto width = juce::StringArray::fromTokens (saved->getStringAttribute ("width"), " ", {});
+            auto dynamics = juce::StringArray::fromTokens (saved->getStringAttribute ("dynamics"), " ", {});
+            width.removeEmptyStrings();
+            dynamics.removeEmptyStrings();
+            if (width.size() == af::SpectrumEngine::profileBands && dynamics.size() == af::SpectrumEngine::profileBands)
+            {
+                for (int b = 0; b < af::SpectrumEngine::profileBands; ++b)
+                {
+                    referenceProfile.width[b] = width[b].getFloatValue();
+                    referenceProfile.dynamics[b] = dynamics[b].getFloatValue();
+                }
+                hasReferenceProfile = true;
+            }
             referenceName = saved->getStringAttribute ("name");
             referenceLufs = (float) saved->getDoubleAttribute ("lufs", -120.0);
             auto values = juce::StringArray::fromTokens (saved->getAllSubText(), " ", {});

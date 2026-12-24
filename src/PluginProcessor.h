@@ -22,7 +22,7 @@ enum Setting
     sWaveColour, sScopeTime, sVuRef, sMeterScale, sLowFreq, sHistorySpan, sCheckProfile, sTonalTarget,
     sShowSpectrum, sShowField, sShowWaveform, sShowScope, sShowSpectrogram, sShowVu,
     sShowHistory, sShowLevels, sShowStats, sShowStreaming, sShowGonio, sShowPhase,
-    sShowChecks, sShowDynamics, sShowTonal,
+    sShowChecks, sShowDynamics, sShowTonal, sShowCompare,
     sPopTop,
     sCount
 };
@@ -110,6 +110,8 @@ public:
     juce::String referenceName;
     float referenceLufs = -120.0f;
     juce::String referencePath;   // the file it came from, for A/B playback; empty when captured
+    af::SpectrumEngine::BandProfile referenceProfile;
+    bool hasReferenceProfile = false;
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;

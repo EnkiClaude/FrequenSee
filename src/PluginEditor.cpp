@@ -529,6 +529,7 @@ const PanelInfo& panelInfo (int index)
         { "Mastering checks", "CHECK", sShowChecks,     560, 320, 260, 200 },
         { "Dynamics", "DYN",           sShowDynamics,   560, 240, 260, 140 },
         { "Tonal balance", "TONAL",    sShowTonal,      520, 260, 240, 150 },
+        { "Reference compare", "MATCH", sShowCompare,   560, 280, 280, 170 },
     };
     return infos[index];
 }
@@ -573,6 +574,8 @@ struct SharedReference
     juce::String name;
     float lufs = -120.0f;
     juce::String path;      // the file, when it came from one
+    SpectrumEngine::BandProfile profile;
+    bool hasProfile = false;
     uint32_t version = 0;   // 0: never set
 };
 
@@ -609,6 +612,8 @@ Workspace::Workspace (FrequenSeeProcessor& p)
         shared.name = processor.referenceName;
         shared.lufs = processor.referenceLufs;
         shared.path = processor.referencePath;
+        shared.profile = processor.referenceProfile;
+        shared.hasProfile = processor.hasReferenceProfile;
         ++shared.version;
     }
     syncReference();
@@ -645,17 +650,23 @@ bool Workspace::canCaptureReference() const
 void Workspace::captureReference()
 {
     std::vector<float> db ((size_t) SpectrumEngine::numPoints);
+    SpectrumEngine::BandProfile profile;
+    const bool hasProfile = ui.engine.bandProfile (profile);
     if (ui.engine.averageSpectrum (db.data()))
-        applyReference (std::move (db), "captured", processor.meter.integrated.load());
+        applyReference (std::move (db), "captured", processor.meter.integrated.load(), {}, hasProfile ? &profile : nullptr);
 }
 
-void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path)
+void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path,
+                                const SpectrumEngine::BandProfile* profile)
 {
     auto& shared = sharedReference();
     shared.db = std::move (db);
     shared.name = name;
     shared.lufs = lufs;
     shared.path = path;
+    shared.hasProfile = profile != nullptr;
+    if (profile != nullptr)
+        shared.profile = *profile;
     ++shared.version;
     setReferenceStatus ({}, false);
     syncReference();
@@ -668,6 +679,7 @@ void Workspace::clearReference()
     shared.name = {};
     shared.lufs = -120.0f;
     shared.path = {};
+    shared.hasProfile = false;
     ++shared.version;
     syncReference();
 }
@@ -717,7 +729,7 @@ void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::Fi
     }
 
     if (result.ok)
-        applyReference (result.db, name, result.lufs, file.getFullPathName());
+        applyReference (result.db, name, result.lufs, file.getFullPathName(), result.hasProfile ? &result.profile : nullptr);
     else
         setReferenceStatus ("could not use " + name + ": " + result.error, true);
 }
@@ -749,6 +761,8 @@ void Workspace::adoptRestoredReference()
     std::vector<float> db;
     juce::String name, path;
     float lufs = -120.0f;
+    SpectrumEngine::BandProfile profile;
+    bool hasProfile = false;
     {
         const juce::ScopedLock lock (processor.stateLock);
         if (processor.reference.empty() || processor.reference == ui.reference)
@@ -757,8 +771,10 @@ void Workspace::adoptRestoredReference()
         name = processor.referenceName;
         lufs = processor.referenceLufs;
         path = processor.referencePath;
+        profile = processor.referenceProfile;
+        hasProfile = processor.hasReferenceProfile;
     }
-    applyReference (std::move (db), name, lufs, path);
+    applyReference (std::move (db), name, lufs, path, hasProfile ? &profile : nullptr);
 }
 
 void Workspace::syncReference()
@@ -774,7 +790,11 @@ void Workspace::syncReference()
         processor.referenceName = shared.name;
         processor.referenceLufs = shared.lufs;
         processor.referencePath = shared.path;
+        processor.referenceProfile = shared.profile;
+        processor.hasReferenceProfile = shared.hasProfile;
     }
+    ui.referenceProfile = shared.profile;
+    ui.hasReferenceProfile = shared.hasProfile;
     ui.reference = shared.db;
     ui.referenceName = shared.name;
     ui.referenceLufs = shared.lufs;
@@ -937,6 +957,10 @@ void Workspace::updateAssessment()
         a.targetName = curve.name;
         a.hasTarget = true;
     }
+
+    a.hasProfile = ui.engine.bandProfile (a.profile);
+    a.hasReferenceLevels = ui.reference.size() == (size_t) SpectrumEngine::numPoints
+                        && tonal::fromSpectrum (ui.reference.data(), a.referenceLevels);
 
     auto& in = a.input;
     const uint32_t hops = m.historyCount.load() - m.historyStart.load();
@@ -1147,7 +1171,7 @@ Workspace::~Workspace()
 juce::Component& Workspace::panel (int index)
 {
     juce::Component* const panels[numPanels] = { &spectrum, &history, &field, &levels, &stats, &waveform, &scope, &spectrogram, &vu,
-                                                 &streaming, &gonio, &phase, &checks, &dynamics, &tonalView };
+                                                 &streaming, &gonio, &phase, &checks, &dynamics, &tonalView, &compare };
     return *panels[index];
 }
 
@@ -1368,6 +1392,7 @@ void Workspace::advanceFrame (float dt)
         processor.referenceGainDb.store (referencePlaybackGain());
         checks.refresh();
         tonalView.refresh();
+        compare.refresh();
         dynamics.refresh();
         syncReference();   // picks up a capture made in another instance
 
@@ -1385,7 +1410,7 @@ void Workspace::advanceFrame (float dt)
 namespace
 {
 // left to right in the header: the analysers, then the meters, then the numbers
-constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pGonio, pPhase, pTonal,
+constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pGonio, pPhase, pTonal, pCompare,
                                          pHistory, pVu, pLevels, pDynamics, pStats, pChecks, pStreaming };
 }
 

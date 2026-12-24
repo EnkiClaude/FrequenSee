@@ -3273,4 +3273,171 @@ private:
     int shownVersion = -1;
 };
 
+
+//==============================================================================
+/** This track against the reference in six broad bands: tone, stereo width
+    and punch (dynamics), each as a difference from the reference. */
+class CompareView final : public juce::Component,
+                          public juce::TooltipClient
+{
+public:
+    explicit CompareView (Ui& u) : ui (u)      { setOpaque (true); }
+
+    void refresh()
+    {
+        if (ui.assessment.version != shownVersion)
+        {
+            shownVersion = ui.assessment.version;
+            repaint();
+        }
+    }
+
+    enum Row { tone = 0, width, punch, numRows };
+
+    /** Difference from the reference for a row and band; false if either side is missing. */
+    bool difference (int row, int band, float& mine, float& theirs) const
+    {
+        const auto& a = ui.assessment;
+        if (row == tone)
+        {
+            if (! a.hasLevels || ! a.hasReferenceLevels)
+                return false;
+            mine = a.levels[(size_t) band];
+            theirs = a.referenceLevels[(size_t) band];
+            return true;
+        }
+        if (! a.hasProfile || ! ui.hasReferenceProfile)
+            return false;
+        mine = row == width ? a.profile.width[band] * 100.0f : a.profile.dynamics[band];
+        theirs = row == width ? ui.referenceProfile.width[band] * 100.0f : ui.referenceProfile.dynamics[band];
+        return true;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ui.theme;
+        const auto panel = drawPanel (g, getLocalBounds(), t);
+        drawTitle (g, panel, t, "REFERENCE COMPARE");
+        const bool hasRef = ! ui.reference.empty();
+        drawCornerNote (g, panel, t, hasRef ? "VS " + ui.referenceName.upToLastOccurrenceOf (".", false, false).toUpperCase()
+                                            : juce::String ("NO REFERENCE"));
+
+        auto area = panel.reduced (12.0f, 0.0f).withTrimmedTop (28.0f).withTrimmedBottom (8.0f);
+        auto header = area.removeFromBottom (14.0f);
+        const float labelW = juce::jmin (64.0f, area.getWidth() * 0.16f);
+        const float cw = (area.getWidth() - labelW) / (float) tonal::numBands;
+        const float rh = area.getHeight() / (float) numRows;
+        cells.clear();
+
+        g.setFont (capsFont (9.0f));
+        g.setColour (t.dim);
+        for (int b = 0; b < tonal::numBands; ++b)
+            g.drawText (cw < 64.0f ? tonal::bands()[(size_t) b].shortName : juce::String (tonal::bands()[(size_t) b].name).toUpperCase(),
+                        juce::Rectangle<float> (area.getX() + labelW + cw * (float) b, header.getY(), cw, 14.0f), juce::Justification::centred, false);
+
+        static const char* rowNames[numRows] = { "TONE", "WIDTH", "PUNCH" };
+        static const float spans[numRows] = { 6.0f, 25.0f, 6.0f };      // full bar: dB, % points, dB
+        static const float okay[numRows] = { 2.0f, 8.0f, 1.5f };
+        static const float far[numRows] = { 4.0f, 15.0f, 3.0f };
+
+        for (int row = 0; row < numRows; ++row)
+        {
+            auto r = juce::Rectangle<float> (area.getX(), area.getY() + rh * (float) row, area.getWidth(), rh);
+            g.setColour (t.dim);
+            g.setFont (capsFont (9.0f));
+            g.drawText (rowNames[row], r.removeFromLeft (labelW), juce::Justification::centredLeft, false);
+            if (row > 0)
+            {
+                g.setColour (t.line.withAlpha (0.5f));
+                g.fillRect (r.getX(), r.getY(), r.getWidth(), 1.0f);
+            }
+
+            for (int b = 0; b < tonal::numBands; ++b)
+            {
+                const auto cell = juce::Rectangle<float> (r.getX() + cw * (float) b, r.getY(), cw, rh);
+                cells.push_back ({ cell, row, b });
+                auto inner = cell.reduced (juce::jmin (8.0f, cw * 0.1f), juce::jmin (6.0f, rh * 0.14f));
+                float mine = 0.0f, theirs = 0.0f;
+                const bool both = difference (row, b, mine, theirs);
+
+                if (! both)
+                {
+                    // no reference: this track's own value, plainly
+                    const auto& a = ui.assessment;
+                    const bool have = row == tone ? a.hasLevels : a.hasProfile;
+                    if (! have)
+                        continue;
+                    const float v = row == tone ? a.levels[(size_t) b] : (row == width ? a.profile.width[b] * 100.0f : a.profile.dynamics[b]);
+                    g.setColour (t.text.withAlpha (0.8f));
+                    g.setFont (uiFont (juce::jmin (12.0f, rh * 0.4f)));
+                    g.drawText (row == width ? juce::String (juce::roundToInt (v)) + "%" : (row == tone && v >= 0.0f ? "+" : "") + juce::String (v, 1),
+                                inner, juce::Justification::centred, false);
+                    continue;
+                }
+
+                const float d = mine - theirs;
+                const auto c = std::abs (d) <= okay[row] ? t.a : (std::abs (d) <= far[row] ? t.warn : t.hot);
+                auto bar = inner.removeFromBottom (juce::jmin (6.0f, inner.getHeight() * 0.3f));
+                g.setColour (t.line.withAlpha (0.8f));
+                g.fillRoundedRectangle (bar, 2.0f);
+                const float half = bar.getWidth() * 0.5f * juce::jlimit (-1.0f, 1.0f, d / spans[row]);
+                g.setColour (c);
+                g.fillRoundedRectangle (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (bar.getCentreX(), bar.getCentreX() + half), bar.getY(),
+                                                                                    juce::jmax (bar.getCentreX(), bar.getCentreX() + half), bar.getBottom()), 2.0f);
+                g.setColour (t.text.withAlpha (0.6f));
+                g.fillRect (bar.getCentreX() - 0.5f, bar.getY() - 2.0f, 1.0f, bar.getHeight() + 4.0f);
+
+                g.setColour (c);
+                g.setFont (uiFont (juce::jmin (12.0f, inner.getHeight() * 0.6f), true));
+                const auto text = row == width ? (d >= 0.0f ? "+" : "") + juce::String (juce::roundToInt (d)) + "%"
+                                               : (d >= 0.0f ? "+" : "") + juce::String (d, 1);
+                g.drawText (text, inner, juce::Justification::centred, false);
+            }
+        }
+
+        if (! hasRef)
+        {
+            g.setColour (t.dim);
+            g.setFont (uiFont (10.5f));
+            g.drawText ("Load a reference to compare against it", panel.reduced (12.0f, 6.0f).removeFromBottom (12.0f).translated (0.0f, -14.0f),
+                        juce::Justification::centredRight, false);
+        }
+    }
+
+    juce::String getTooltip() override
+    {
+        if (! ui.tooltips)
+            return {};
+        const auto p = getMouseXYRelative().toFloat();
+        for (const auto& c : cells)
+            if (c.area.contains (p))
+            {
+                const auto& band = tonal::bands()[(size_t) c.band];
+                juce::String tip;
+                tip << band.name << " (" << formatFrequency (band.lo) << " - " << formatFrequency (band.hi) << "), ";
+                float mine = 0.0f, theirs = 0.0f;
+                const bool both = difference (c.row, c.band, mine, theirs);
+                if (c.row == tone)
+                    tip << "tone: " << (both ? "this track is " + juce::String (std::abs (mine - theirs), 1) + " dB "
+                                                + (mine >= theirs ? "louder" : "quieter") + " here than the reference, with overall loudness matched."
+                                             : juce::String ("level against the middle of the spectrum."));
+                else if (c.row == width)
+                    tip << "width: the share of the band's energy in the side signal (0% mono, 50% fully wide)."
+                        << (both ? " This track " + juce::String (juce::roundToInt (mine)) + "%, reference " + juce::String (juce::roundToInt (theirs)) + "%." : juce::String());
+                else
+                    tip << "punch: how far the band's loud moments rise above its typical level, a sign of how much it is compressed."
+                        << (both ? " This track " + juce::String (mine, 1) + " dB, reference " + juce::String (theirs, 1) + " dB." : juce::String());
+                return tip;
+            }
+        return help::panel (pCompare);
+    }
+
+private:
+    struct Cell { juce::Rectangle<float> area; int row, band; };
+
+    Ui& ui;
+    std::vector<Cell> cells;
+    int shownVersion = -1;
+};
+
 } // namespace af

@@ -95,6 +95,14 @@ Levels are relative to the middle of the spectrum, so loudness does not matter.
 
 ![Checks, tonal balance and dynamics](docs/checks.png)
 
+**Reference compare** – with a reference loaded, this track against it in the same six bands:
+**tone** (level difference with loudness matched), **width** (difference in the side share of
+each band, so you can see where your mix is wider or narrower) and **punch** (difference in how
+far each band's loud moments rise above its typical level, a sign of compression). Zero means
+the same as the reference. A file reference carries all three; a captured one too.
+
+![Reference compare](docs/compare.png)
+
 **Loudness targets** – Spotify / YouTube (-14 LUFS), Apple Music (-16), EBU R128 (-23),
 ATSC A/85 (-24), club (-9) and loud master (-11), in Settings → Loudness.
 

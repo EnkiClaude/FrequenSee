@@ -288,6 +288,31 @@ void runDetailChecks()
         check ("nothing measured yet: no verdict", worst == af::checks::notYet ? 1.0 : 0.0, 1.0, 0.0);
     }
 
+    // band profile: mono noise has no width, independent noise in each channel about 50%
+    for (int decorrelated = 0; decorrelated < 2; ++decorrelated)
+    {
+        af::SpectrumEngine engine;
+        af::AnalysisFifo fifo;
+        juce::Random rng (3);
+        float l[800], r[800];
+        for (int frame = 0; frame < 300; ++frame)
+        {
+            for (int i = 0; i < 800; ++i)
+            {
+                l[i] = rng.nextFloat() - 0.5f;
+                r[i] = decorrelated ? rng.nextFloat() - 0.5f : l[i];
+            }
+            fifo.push (l, r, 800);
+            engine.update (fifo, fs, 1.0f / 60.0f);
+        }
+        af::SpectrumEngine::BandProfile profile;
+        const bool ok = engine.bandProfile (profile);
+        check (decorrelated ? "band profile: independent noise, mids width" : "band profile: mono noise, mids width",
+               ok ? profile.width[3] : -1.0, decorrelated ? 0.5 : 0.0, 0.05);
+        if (! decorrelated)
+            check ("band profile: steady noise has little punch (dB)", ok ? profile.dynamics[3] : -1.0, 0.5, 1.0);
+    }
+
     // tonal balance: a spectrum lying on the 4.5 dB/oct line reads flat
     {
         float db[af::SpectrumEngine::numPoints];
@@ -759,6 +784,53 @@ bool renderSnapshot (const juce::StringArray& args)
             for (float v : a.levels)
                 std::printf (" %+.1f", v);
             std::printf ("\n");
+        }
+        else if (scenario == 17)
+        {
+            // Reference compare against a file of the same mix, brighter and narrower
+            const auto refFile = juce::File::createTempFile (".wav");
+            TestMix other;
+            other.bright = 2.5;
+            writeWav (refFile, 20.0, [&other] (int64_t, float& l, float& r)
+            {
+                other.next (l, r);
+                const float m = 0.5f * (l + r), sd = 0.5f * (l - r) * 0.4f;
+                l = m + sd; r = m - sd;
+            });
+            const auto analysis = af::analyseReferenceFile (refFile);
+            std::printf ("reference analysed: %s, %.1f LUFS\n", analysis.ok ? "ok" : analysis.error.toRawUTF8(), analysis.lufs);
+            auto& ws = view->getWorkspace();
+            ws.applyReference (analysis.db, "brighter mix.wav", analysis.lufs, refFile.getFullPathName(), &analysis.profile);
+            for (auto setting : { af::sShowCompare, af::sShowTonal, af::sShowChecks })
+                processor.setSetting (setting, 1);
+            for (auto setting : { af::sShowSpectrogram, af::sShowWaveform, af::sShowField })
+                processor.setSetting (setting, 0);
+            ws.applySettings();
+            for (int b = 0; b < 600; ++b)
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+            auto* compare = dynamic_cast<af::CompareView*> (&ws.panel (af::pCompare));
+            for (int row = 0; row < 3; ++row)
+            {
+                std::printf ("compare row %d:", row);
+                for (int b = 0; b < 6; ++b)
+                {
+                    float mine = 0, theirs = 0;
+                    if (compare->difference (row, b, mine, theirs))
+                        std::printf (" %+.1f", mine - theirs);
+                    else
+                        std::printf (" --");
+                }
+                std::printf ("\n");
+            }
+            std::printf ("A/B available: %s\n", ws.canListenToReference() ? "yes" : "no");
+            ws.toggleReferenceListen();
+            view->resized();
+            refFile.deleteFile();
         }
         else if (scenario == 4)
         {
