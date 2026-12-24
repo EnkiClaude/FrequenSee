@@ -16,8 +16,9 @@ inline const char* panel (int index)
         "and level. The faint line holds recent peaks. With a reference loaded (REF), the dashed line is "
         "its average spectrum and the amber line is this track's average, measured the same way.",
         // loudness history
-        "Loudness history: the last two minutes of short-term loudness (bold) and momentary "
-        "loudness (faint). The dashed line is your loudness target.",
+        "Loudness history: short-term loudness (bold) and momentary loudness (faint) over the span set in "
+        "Settings (up to the whole song). The dashed line is your loudness target. Short red ticks along the top "
+        "mark true peaks over -1 dBTP, tall ones clipping, and red along the bottom stretches out of phase.",
         // stereo field
         "Stereo field: one ridge per frequency band, bass at the front, air at the back. Left to "
         "right is where the band sits between the speakers, height is its level, a wide ridge is a "

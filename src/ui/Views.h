@@ -1423,6 +1423,8 @@ public:
         colM.assign ((size_t) columns, LoudnessMeter::silence);
         colS.assign ((size_t) columns, LoudnessMeter::silence);
         colOver.assign ((size_t) columns, false);
+        colClip.assign ((size_t) columns, false);
+        colPhase.assign ((size_t) columns, false);
         int64_t loudestEntry = -1;
         float loudest = -1000.0f;
 
@@ -1436,6 +1438,10 @@ public:
             colS[(size_t) c] = juce::jmax (colS[(size_t) c], sTerm);
             if (meter.historyP[idx].load (std::memory_order_relaxed) > -1.0f)
                 colOver[(size_t) c] = true;
+            if (meter.historyClip[idx].load (std::memory_order_relaxed) != 0)
+                colClip[(size_t) c] = true;
+            if (meter.historyC[idx].load (std::memory_order_relaxed) < -0.2f)
+                colPhase[(size_t) c] = true;
             if (whole && sTerm > loudest && e - (int64_t) shownStart >= 30)   // short-term needs 3 s to settle
             {
                 loudest = sTerm;
@@ -1461,6 +1467,21 @@ public:
         for (int c = 0; c < columns; ++c)
             if (colOver[(size_t) c])
                 g.fillRect (columnX (c) - 0.75f, plot.getY(), 1.5f, 6.0f);
+
+        // clips as taller red ticks, out-of-phase stretches as a band along the bottom
+        for (int c = 0; c < columns; ++c)
+        {
+            if (colClip[(size_t) c])
+            {
+                g.setColour (t.hot);
+                g.fillRect (columnX (c) - 1.0f, plot.getY(), 2.0f, 12.0f);
+            }
+            if (colPhase[(size_t) c])
+            {
+                g.setColour (t.hot.withAlpha (0.55f));
+                g.fillRect (columnX (c) - 0.6f, plot.getBottom() - 4.0f, 1.2f, 4.0f);
+            }
+        }
 
         if (whole)
         {
@@ -1525,7 +1546,7 @@ private:
     LoudnessMeter& meter;
     juce::Path line;
     std::vector<float> colM, colS;
-    std::vector<bool> colOver;
+    std::vector<bool> colOver, colClip, colPhase;
     uint32_t shownCount = 0, shownStart = 0;
     int shownSpan = -1;
 };
