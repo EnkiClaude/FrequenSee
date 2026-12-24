@@ -4,6 +4,7 @@
 #include "../dsp/SpectrumEngine.h"
 #include "../dsp/MasteringChecks.h"
 #include "../dsp/TonalBalance.h"
+#include "../dsp/Export.h"
 
 namespace af
 {

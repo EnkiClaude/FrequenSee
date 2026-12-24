@@ -615,6 +615,8 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     processor.fifo.discardAll();
 
     stats.onReset = [this] { resetMeasurement(); };
+    stats.onFullReport = [this] { return fullReport(); };
+    stats.onExport = [this] (int what) { exportFile (what); };
     checks.onProfile = [this] (int profile)
     {
         processor.setSetting (sCheckProfile, profile);
@@ -773,6 +775,88 @@ void Workspace::syncReference()
     spectrum.repaint();
     if (editor != nullptr)
         editor->resized();   // updates the REF button
+}
+
+juce::String Workspace::fullReport() const
+{
+    juce::String r = stats.report();
+    const auto& m = processor.meter;
+    const float crest = m.samplePeakShort.load() > -100.0f && m.rmsShort.load() > -100.0f ? m.samplePeakShort.load() - m.rmsShort.load() : -1.0f;
+    const float psr = dynamics.medianPsr();
+    r << "Typical PSR      " << (psr >= 0.0f ? juce::String (psr, 1) + " dB" : juce::String ("--")) << "\n"
+      << "Crest (last 3 s) " << (crest >= 0.0f ? juce::String (crest, 1) + " dB" : juce::String ("--")) << "\n"
+      << "Measured         " << juce::String (ui.assessment.input.seconds, 1) << " s\n\n";
+
+    r << exporting::checksText (ui.assessment.results, ui.checkProfile);
+
+    const auto& a = ui.assessment;
+    if (a.hasLevels)
+    {
+        r << "\nTonal balance" << (a.hasTarget ? " against " + a.targetName : juce::String()) << " (dB)\n";
+        for (int b = 0; b < tonal::numBands; ++b)
+        {
+            const float d = a.levels[(size_t) b] - (a.hasTarget ? a.target[(size_t) b] : 0.0f);
+            r << "  " << juce::String (tonal::bands()[(size_t) b].name).paddedRight (' ', 10)
+              << (d >= 0.0f ? "+" : "") << juce::String (d, 1)
+              << (a.hasTarget && std::abs (d) > a.tolerance[(size_t) b] ? "  (outside the range)" : "") << "\n";
+        }
+    }
+    if (! ui.reference.empty())
+        r << "\nReference: " << ui.referenceName
+          << (ui.referenceLufs > -70.0f ? ", " + juce::String (ui.referenceLufs, 1) + " LUFS" : juce::String()) << "\n";
+    return r;
+}
+
+void Workspace::chooseSaveFile (const juce::String& title, const juce::String& name, const juce::String& pattern,
+                                std::function<void (const juce::File&)> write)
+{
+    static juce::File lastFolder;
+    const auto folder = lastFolder.isDirectory() ? lastFolder : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    chooser = std::make_unique<juce::FileChooser> (title, folder.getChildFile (name), pattern);
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [weak = juce::WeakReference<Workspace> (this), write = std::move (write)] (const juce::FileChooser& fc)
+                          {
+                              const auto file = fc.getResult();
+                              if (weak == nullptr || file == juce::File())
+                                  return;
+                              lastFolder = file.getParentDirectory();
+                              write (file);
+                          });
+}
+
+void Workspace::exportFile (int what)
+{
+    auto fail = [] (const juce::File& f)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "FrequenSee",
+                                                "Could not write " + f.getFullPathName());
+    };
+
+    if (what == 0)
+    {
+        const auto text = fullReport();
+        chooseSaveFile ("Export loudness report", exporting::defaultName ("report", ".txt"), "*.txt",
+                        [text, fail] (const juce::File& f) { if (! f.replaceWithText (text)) fail (f); });
+    }
+    else if (what == 1)
+    {
+        const auto csv = exporting::timelineCsv (processor.meter);
+        chooseSaveFile ("Export loudness timeline", exporting::defaultName ("loudness", ".csv"), "*.csv",
+                        [csv, fail] (const juce::File& f) { if (! f.replaceWithText (csv)) fail (f); });
+    }
+    else if (what == 2 && editor != nullptr)
+    {
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+        chooseSaveFile ("Save window snapshot", exporting::defaultName ("snapshot", ".png"), "*.png",
+                        [image, fail] (const juce::File& f)
+                        {
+                            f.deleteFile();
+                            juce::FileOutputStream stream (f);
+                            if (! stream.openedOk() || ! juce::PNGImageFormat().writeImageToStream (image, stream))
+                                fail (f);
+                        });
+    }
 }
 
 void Workspace::updateAssessment()

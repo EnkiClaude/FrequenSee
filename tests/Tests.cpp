@@ -249,6 +249,17 @@ void runDetailChecks()
         check ("an out-of-phase passage: lowest correlation", m.correlationMin.load(), -1.0, 0.05);
     }
 
+    {   // loudness timeline export: one row per 100 ms since the reset, plus a header
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 2.0, n, sineGen (997.0, 0.1));
+        m.requestReset();
+        feed (m, 5.0, n, sineGen (997.0, 0.1));
+        const auto lines = juce::StringArray::fromLines (af::exporting::timelineCsv (m).trim());
+        check ("timeline CSV: rows for 5 s after a reset", lines.size() - 1, 50.0, 1.0);
+        const auto last = juce::StringArray::fromTokens (lines[lines.size() - 1], ",", {});
+        check ("timeline CSV: short-term of a -20 dBFS 997 Hz tone", last[2].getDoubleValue(), -20.0, 0.1);
+    }
+
     // mastering checks
     {
         af::checks::Input in;
@@ -705,6 +716,7 @@ bool renderSnapshot (const juce::StringArray& args)
             const auto& a = ws.ui.assessment;
             for (const auto& r : a.results)
                 std::printf ("check %-20s %-14s %d  %s\n", r.name.toRawUTF8(), r.value.toRawUTF8(), (int) r.status, r.advice.toRawUTF8());
+            std::printf ("%s\n", ws.fullReport().toRawUTF8());
             std::printf ("tonal vs %s:", a.targetName.toRawUTF8());
             for (float v : a.levels)
                 std::printf (" %+.1f", v);

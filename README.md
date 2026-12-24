@@ -93,8 +93,11 @@ Levels are relative to the middle of the spectrum, so loudness does not matter.
 **Loudness targets** – Spotify / YouTube (-14 LUFS), Apple Music (-16), EBU R128 (-23),
 ATSC A/85 (-24), club (-9) and loud master (-11), in Settings → Loudness.
 
-**Loudness report** – click the readouts for **Copy loudness report**: integrated, range, true
-peak, overs, PLR and maxima as text, ready to paste into notes or an email to a client.
+**Loudness report and export** – click the readouts for **Copy loudness report**: integrated,
+range, true peak, overs, PLR, maxima, sample peak, clips, DC offset, the checks and the tonal
+balance as text, ready to paste into notes or an email to a client. The same menu can
+**Export report…** to a text file, **Export loudness timeline (CSV)…** (momentary, short-term
+and true peak every 100 ms since reset, for a spreadsheet) and **Save window snapshot (PNG)…**.
 
 **Reference spectrum** – compare your track's tonal balance against another one:
 

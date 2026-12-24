@@ -2428,7 +2428,10 @@ public:
           << "Momentary max    " << value (meter.momentaryMax.load(), -70.0f, "LUFS") << "\n"
           << "Short-term max   " << value (meter.shortTermMax.load(), -70.0f, "LUFS") << "\n"
           << "Correlation      " << (corr >= 0.0f ? "+" : "") << juce::String (corr, 2) << "\n"
-          << "Width            " << juce::roundToInt (meter.width.load() * 100.0f) << "%\n";
+          << "Width            " << juce::roundToInt (meter.width.load() * 100.0f) << "%\n"
+          << "Sample peak max  " << value (meter.samplePeakMax.load(), -100.0f, "dBFS") << "\n"
+          << "Clipped passages " << (int) meter.clips.load() << "\n"
+          << "DC offset        " << juce::String (meter.dcOffset.load() * 100.0f, 3) << "%\n";
         const auto low = lowEnd();
         r << "Low end (<" << juce::roundToInt (ui.engine.getLowEndFrequency()) << " Hz) "
           << (! low.present ? juce::String ("--")
@@ -2446,6 +2449,11 @@ public:
         juce::PopupMenu menu;
         menu.setLookAndFeel (&getLookAndFeel());
         menu.addItem (1, "Copy loudness report");
+        menu.addSeparator();
+        menu.addItem (3, "Export report...");
+        menu.addItem (4, "Export loudness timeline (CSV)...");
+        menu.addItem (5, "Save window snapshot (PNG)...");
+        menu.addSeparator();
         menu.addItem (2, "Reset measurement");
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
                             [safe = juce::Component::SafePointer<StatsView> (this)] (int result)
@@ -2453,13 +2461,17 @@ public:
                                 if (safe == nullptr)
                                     return;
                                 if (result == 1)
-                                    juce::SystemClipboard::copyTextToClipboard (safe->report());
+                                    juce::SystemClipboard::copyTextToClipboard (safe->onFullReport ? safe->onFullReport() : safe->report());
                                 else if (result == 2 && safe->onReset)
                                     safe->onReset();
+                                else if (result >= 3 && safe->onExport)
+                                    safe->onExport (result - 3);
                             });
     }
 
     std::function<void()> onReset;
+    std::function<juce::String()> onFullReport;   // the report with checks and tonal balance added
+    std::function<void (int)> onExport;           // 0 report, 1 timeline, 2 snapshot
 
     juce::String getTooltip() override
     {
@@ -2472,7 +2484,7 @@ public:
         const int index = tileAt (p);
         if (index < 0)
             return {};
-        return juce::String (help::readout (index)) + "\n\nClick for the loudness report.";
+        return juce::String (help::readout (index)) + "\n\nClick to copy or export the loudness report.";
     }
 
     void resized() override

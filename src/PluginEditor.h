@@ -198,6 +198,11 @@ public:
     bool hasReference() const                           { return ! ui.reference.empty(); }
     void showReferenceMenu (juce::Component& target);
 
+    /** The loudness report with dynamics, checks and tonal balance. */
+    juce::String fullReport() const;
+    /** Asks for a file and writes: 0 the report, 1 the loudness timeline (CSV), 2 a PNG of the window. */
+    void exportFile (int what);
+
     /** Advances all displays by `dt` seconds. Normally driven by the timer. */
     void advanceFrame (float dt);
 
@@ -221,6 +226,8 @@ private:
     void setReferenceStatus (const juce::String&, bool isError);
     void updateReferenceOffset();
     void updateAssessment();
+    void chooseSaveFile (const juce::String& title, const juce::String& name, const juce::String& pattern,
+                         std::function<void (const juce::File&)> write);
 
     FrequenSeeProcessor& processor;
     FrequenSeeEditor* editor = nullptr;
