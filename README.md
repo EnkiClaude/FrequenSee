@@ -33,7 +33,26 @@ will cancel in mono?". Drag to orbit, double-click to reset.
 | Correlation / Width | Phase correlation, side-to-total energy and left / right balance |
 | Low end | Correlation below 120 Hz (80 / 150 / 200 Hz in Settings): mono, wide or out of phase. Also shown as a badge on the stereo field |
 
-Plus L / R true-peak bars and two minutes of loudness history against the target line.
+Plus L / R true-peak bars and a loudness history against the target line: the last 1, 2 or
+5 minutes, or the **whole song** since the last reset (up to 30 minutes) with the loudest
+section, the integrated level and every true-peak over marked.
+
+**Streaming** – how much Spotify (Normal and Loud), Apple Music, YouTube, Tidal, Amazon Music
+and Deezer turn your track up or down, from its integrated loudness and true peak: Spotify
+raises quiet tracks only until the peak reaches −1 dBTP, YouTube and Tidal only turn loud
+tracks down, and Spotify Loud flags when its limiter will catch peaks. Click **LISTEN** on a row
+to hear the track at that level: the plugin's output changes while listening, and goes back to
+normal when you click again or close the window. Values were checked in December 2026; those
+marked ≈ are reported by engineers rather than published by the service.
+
+**Goniometer** – the classic vectorscope: mono is a vertical line, a wide mix a broad cloud,
+and anything spreading sideways is out of phase.
+
+**Phase by frequency** – correlation per band, so you can see exactly which part of the
+spectrum is wide or out of phase.
+
+These three are off by default; switch them on from the top bar (or the **PANELS** menu when
+the window is too narrow to show a switch for every panel).
 
 **Waveform** – the last 17 seconds, coloured by frequency content the way DJ software does
 it: red where the lows dominate, green for mids, blue for highs, and blends in between (a

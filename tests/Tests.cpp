@@ -37,6 +37,8 @@ void feed (af::LoudnessMeter& meter, double seconds, int64_t& n, Gen&& gen)
     }
 }
 
+// Meters are created on the heap throughout: one is about 330 kB (30 minutes of
+// loudness history), too big for the 1 MB stack Windows gives a program.
 void runMeterChecks()
 {
     auto sine = [] (double hz, double dbfs, double phase = 0.0)
@@ -46,7 +48,7 @@ void runMeterChecks()
     };
 
     {   // EBU Tech 3341, case 1 and 2
-        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
         feed (m, 20.0, n, sine (997.0, -23.0));
         check ("997 Hz -23 dBFS: integrated", m.integrated.load(), -23.0, 0.1);
         check ("997 Hz -23 dBFS: momentary", m.momentary.load(), -23.0, 0.1);
@@ -57,7 +59,7 @@ void runMeterChecks()
         check ("997 Hz -23 dBFS: no overs", (double) m.overs.load(), 0.0, 0.0);
     }
     {   // two separate passages above -1 dBTP count as two overs
-        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
         feed (m, 1.0, n, sine (997.0, -0.5));
         feed (m, 1.0, n, sine (997.0, -20.0));
         feed (m, 1.0, n, sine (997.0, -0.5));
@@ -65,30 +67,30 @@ void runMeterChecks()
         check ("two loud passages: overs", (double) m.overs.load(), 2.0, 0.0);
     }
     {
-        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
         feed (m, 20.0, n, sine (997.0, -33.0));
         check ("997 Hz -33 dBFS: integrated", m.integrated.load(), -33.0, 0.1);
     }
     {   // EBU Tech 3341, case 3: gating must ignore the quiet sections
-        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
         feed (m, 10.0, n, sine (997.0, -36.0));
         feed (m, 60.0, n, sine (997.0, -23.0));
         feed (m, 10.0, n, sine (997.0, -36.0));
         check ("-36 / -23 / -36 dBFS: gated integrated", m.integrated.load(), -23.0, 0.1);
     }
     {   // EBU Tech 3342, case 1
-        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
         feed (m, 20.0, n, sine (997.0, -20.0));
         feed (m, 20.0, n, sine (997.0, -30.0));
         check ("-20 then -30 dBFS: loudness range", m.range.load(), 10.0, 1.0);
     }
     {   // fs/4 sine sampled 45 degrees off its peaks: samples reach -3 dBFS, the waveform 0 dBTP
-        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
         feed (m, 2.0, n, sine (fs / 4.0, 0.0, twoPi / 8.0));
         check ("inter-sample peak (fs/4, 45 deg)", m.truePeakMax.load(), 0.0, 0.3);
     }
     {
-        af::LoudnessMeter m; m.prepare (fs, 2); int64_t n = 0;
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
         feed (m, 3.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.5 * std::sin (twoPi * 440.0 * (double) i / fs)); r = -l; });
         check ("inverted right channel: correlation", m.correlation.load(), -1.0, 0.01);
         check ("inverted right channel: width", m.width.load(), 1.0, 0.01);
@@ -100,7 +102,7 @@ void runAuditChecks()
 {
     // True peak: a lone sample must read at least its own value.
     {
-        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (48000.0, 2);
         float x[64] = {}; x[10] = 0.5f;
         const float* in[2] = { x, x };
         m.process (in, 2, 64);
@@ -110,7 +112,7 @@ void runAuditChecks()
     // True peak: fs/4 sine with samples at 45 degrees (EBU 3341 #19 style) at several rates.
     for (double rate : { 48000.0, 96000.0, 192000.0 })
     {
-        af::LoudnessMeter m; m.prepare (rate, 2);
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (rate, 2);
         std::vector<float> x (4800);
         const double amp = 1.0 / std::sin (twoPi / 8.0);   // samples reach exactly 0 dBFS
         for (size_t i = 0; i < x.size(); ++i)
@@ -127,7 +129,7 @@ void runAuditChecks()
 
     // True peak: a 20 kHz tone at 48 kHz, the hardest in-band case.
     {
-        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (48000.0, 2);
         int64_t n = 0;
         auto tone = [] (int64_t i, float& l, float& r) { l = r = (float) (0.5 * std::sin (twoPi * 20000.0 * (double) i / fs + 0.3)); };
         feed (m, 0.2, n, tone);
@@ -139,7 +141,7 @@ void runAuditChecks()
     // Momentary max must catch a 0.4 s burst whatever its timing (EBU 3341 #13 style).
     for (double onset : { 0.0, 0.033, 0.071 })
     {
-        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (48000.0, 2);
         int64_t n = 0;
         const double amp = std::pow (10.0, -20.0 / 20.0);
         const auto start = (int64_t) ((1.0 + onset) * fs), end = start + (int64_t) (0.4 * fs);
@@ -154,7 +156,7 @@ void runAuditChecks()
 
     // Stereo readouts must not freeze after a change to mono.
     {
-        af::LoudnessMeter m; m.prepare (48000.0, 2);
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (48000.0, 2);
         int64_t n = 0;
         feed (m, 1.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.5 * std::sin (twoPi * 440.0 * (double) i / fs)); r = -l; });
         m.prepare (48000.0, 1);
@@ -263,6 +265,25 @@ bool writeWav (const juce::File& file, double seconds, Gen&& gen)
         writer->writeFromAudioSampleBuffer (buffer, 0, 4800);
     }
     return true;
+}
+
+void runStreamingChecks()
+{
+    const auto& services = af::streamingServices();
+    auto gain = [&] (const char* name, float lufs, float tp)
+    {
+        for (const auto& s : services)
+            if (juce::String (s.name) == name)
+                return (double) s.gainFor (lufs, tp);
+        return 999.0;
+    };
+    // Spotify's own example: a -20 LUFS track peaking at -5 dBTP is raised only to -16 LUFS
+    check ("Spotify: -20 LUFS, -5 dBTP is raised by (dB)", gain ("Spotify", -20.0f, -5.0f), 4.0, 0.01);
+    check ("Spotify: -8 LUFS is turned down by (dB)", gain ("Spotify", -8.0f, -0.5f), -6.0, 0.01);
+    check ("Spotify Loud: -20 LUFS raised regardless of peak (dB)", gain ("Spotify Loud", -20.0f, -5.0f), 9.0, 0.01);
+    check ("YouTube: quiet track left alone (dB)", gain ("YouTube", -20.0f, -5.0f), 0.0, 0.01);
+    check ("YouTube: -9 LUFS turned down (dB)", gain ("YouTube", -9.0f, -0.3f), -5.0, 0.01);
+    check ("Apple Music: -9 LUFS turned down (dB)", gain ("Apple Music", -9.0f, -0.3f), -7.0, 0.01);
 }
 
 void runLayoutPresetChecks()
@@ -537,6 +558,50 @@ bool renderSnapshot (const juce::StringArray& args)
             view->getWorkspace().applyLayout (af::builtInLayouts()[(size_t) (scenario - 10)]);
             std::printf ("layout: %s\n", af::builtInLayouts()[(size_t) (scenario - 10)].name.toRawUTF8());
         }
+        else if (scenario == 9)
+        {
+            // New panels, whole-song history, and LISTEN at Spotify's level.
+            for (auto setting : { af::sShowStreaming, af::sShowGonio, af::sShowPhase })
+                processor.setSetting (setting, 1);
+            processor.setSetting (af::sShowSpectrogram, 0);
+            processor.setSetting (af::sShowWaveform, 0);
+            processor.setSetting (af::sHistorySpan, 3);
+            auto& ws = view->getWorkspace();
+            ws.applySettings();
+
+            // 30 s more, with a loud stretch in the middle that goes over -1 dBTP
+            for (int b = 0; b < 3000; ++b)
+            {
+                const float boost = (b > 1200 && b < 1800) ? 2.2f : 1.0f;
+                for (int k = 0; k < 480; ++k)
+                {
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                    buffer.getWritePointer (0)[k] *= boost;
+                    buffer.getWritePointer (1)[k] *= boost;
+                }
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+
+            auto* streaming = dynamic_cast<af::StreamingView*> (&ws.panel (af::pStreaming));
+            streaming->toggleListen (0);   // Spotify
+            const float expected = af::streamingServices()[0].gainFor (processor.meter.integrated.load(), processor.meter.truePeakMax.load());
+            for (int b = 0; b < 20; ++b)   // let the gain ramp settle
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                juce::AudioBuffer<float> dry (buffer);
+                processor.processBlock (buffer, midi);
+                if (b == 19)
+                {
+                    const double ratio = 20.0 * std::log10 (buffer.getRMSLevel (0, 0, 480) / dry.getRMSLevel (0, 0, 480));
+                    std::printf ("listen at Spotify: output changed by %.2f dB (expected %.2f)\n", ratio, expected);
+                }
+                view->advanceFrame (0.01f);
+            }
+            std::printf ("integrated %.1f LUFS, true peak %.1f dBTP, overs %u\n", processor.meter.integrated.load(),
+                         processor.meter.truePeakMax.load(), processor.meter.overs.load());
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);
@@ -628,6 +693,7 @@ int main (int argc, char* argv[])
     runLowEndChecks();
     runReferenceFileChecks();
     runLayoutPresetChecks();
+    runStreamingChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

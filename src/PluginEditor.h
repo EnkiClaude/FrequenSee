@@ -233,6 +233,9 @@ private:
     ScopeView scope { ui };
     SpectrogramView spectrogram { ui };
     VuView vu;
+    StreamingView streaming;
+    GoniometerView gonio;
+    PhaseBandsView phase { ui };
 
     std::array<std::unique_ptr<Window>, numPanels> windows;
 

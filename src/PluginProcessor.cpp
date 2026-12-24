@@ -32,6 +32,7 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "scopetime",   "Oscilloscope",  "Meters",     { "5 ms", "20 ms", "50 ms", "100 ms" }, 1 },
         { "vuref",       "0 VU",          "Meters",     { "-14 dBFS", "-18 dBFS", "-20 dBFS" }, 1 },
         { "lowfreq",     "Mono check below", "Meters",  { "80 Hz", "120 Hz", "150 Hz", "200 Hz" }, 1 },
+        { "historyspan", "Loudness history", "Meters",  { "1 min", "2 min", "5 min", "Whole song" }, 1 },
 
         { "showspectrum", "Spectrum",        "Panels", { "Off", "On" }, 1 },
         { "showfield",    "Stereo field",    "Panels", { "Off", "On" }, 1 },
@@ -42,6 +43,9 @@ const std::array<SettingInfo, sCount>& settingInfos()
         { "showhistory",  "Loudness history", "Panels", { "Off", "On" }, 1 },
         { "showlevels",   "Level meters",    "Panels", { "Off", "On" }, 1 },
         { "showstats",    "Readouts",        "Panels", { "Off", "On" }, 1 },
+        { "showstreaming", "Streaming",      "Panels", { "Off", "On" }, 0 },
+        { "showgonio",    "Goniometer",      "Panels", { "Off", "On" }, 0 },
+        { "showphase",    "Phase by frequency", "Panels", { "Off", "On" }, 0 },
 
         { "poptop",       "Keep on top",     "Pop-out windows", { "Off", "On" }, 1 },
     }};
@@ -82,6 +86,8 @@ void FrequenSeeProcessor::prepareToPlay (double sampleRate, int)
     analysisRate.store (sampleRate);
     meter.prepare (sampleRate, juce::jmax (1, getTotalNumInputChannels()));
     waveform.prepare (sampleRate);
+    auditionGain.reset (sampleRate, 0.05);
+    auditionGain.setCurrentAndTargetValue (1.0f);
     wasPlaying = false;
 }
 
@@ -116,7 +122,22 @@ void FrequenSeeProcessor::analyse (const juce::AudioBuffer<float>& buffer) noexc
 void FrequenSeeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-    analyse (buffer);   // audio passes through untouched
+    analyse (buffer);   // measured before anything below
+
+    // Normalisation preview: the output is turned to the chosen service's level
+    // only while LISTEN is on; otherwise audio passes through untouched.
+    const bool on = audition.on.load (std::memory_order_relaxed);
+    auditionGain.setTargetValue (on ? juce::Decibels::decibelsToGain (audition.gainDb.load (std::memory_order_relaxed)) : 1.0f);
+    if (auditionGain.isSmoothing() || ! juce::approximatelyEqual (auditionGain.getTargetValue(), 1.0f))
+    {
+        const int channels = buffer.getNumChannels(), n = buffer.getNumSamples();
+        for (int i = 0; i < n; ++i)
+        {
+            const float gain = auditionGain.getNextValue();
+            for (int ch = 0; ch < channels; ++ch)
+                buffer.getWritePointer (ch)[i] *= gain;
+        }
+    }
 }
 
 void FrequenSeeProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)

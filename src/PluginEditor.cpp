@@ -523,6 +523,9 @@ const PanelInfo& panelInfo (int index)
         { "Oscilloscope", "SCOPE",     sShowScope,       520, 300, 220, 140 },
         { "Spectrogram", "SGRAM",      sShowSpectrogram, 620, 340, 260, 160 },
         { "VU meters", "VU",        sShowVu,          520, 260, 200, 150 },
+        { "Streaming", "STREAM",       sShowStreaming,   520, 280, 300, 170 },
+        { "Goniometer", "GONIO",       sShowGonio,       360, 400, 180, 200 },
+        { "Phase by frequency", "PHASE", sShowPhase,     620, 240, 260, 130 },
     };
     return infos[index];
 }
@@ -584,7 +587,9 @@ Workspace::Workspace (FrequenSeeProcessor& p)
       history (ui, p.meter),
       waveform (ui, p.waveform),
       stats (ui, p.meter),
-      vu (ui, p.meter)
+      vu (ui, p.meter),
+      streaming (ui, p.meter, p.audition),
+      gonio (ui, p.meter)
 {
     for (int i = 0; i < numPanels; ++i)
         panel (i).setLookAndFeel (&lookAndFeel);
@@ -902,6 +907,9 @@ void Workspace::showReferenceMenu (juce::Component& target)
 Workspace::~Workspace()
 {
     stopTimer();
+    // Never leave the output turned down with no window open to show it.
+    processor.audition.on.store (false);
+    processor.audition.service.store (-1);
     if (loader != nullptr)
         loader->stopThread (4000);
     if (&tooltipWindow->getLookAndFeel() == &lookAndFeel)
@@ -922,7 +930,8 @@ Workspace::~Workspace()
 
 juce::Component& Workspace::panel (int index)
 {
-    juce::Component* const panels[numPanels] = { &spectrum, &history, &field, &levels, &stats, &waveform, &scope, &spectrogram, &vu };
+    juce::Component* const panels[numPanels] = { &spectrum, &history, &field, &levels, &stats, &waveform, &scope, &spectrogram, &vu,
+                                                 &streaming, &gonio, &phase };
     return *panels[index];
 }
 
@@ -1011,6 +1020,7 @@ void Workspace::applySettings()
     ui.style   = get (sStyle);
     ui.fieldStyle = get (sFieldStyle);
     ui.waveTheme = get (sWaveColour) != 0;
+    ui.historySpan = get (sHistorySpan);
     ui.glow    = get (sGlow) != 0;
     ui.tooltips = get (sTooltips) != 0;
     ui.drift   = get (sAutoRotate) != 0;
@@ -1114,6 +1124,10 @@ void Workspace::advanceFrame (float dt)
     if (! frozen && ui.engine.update (processor.fifo, rate, dt))
     {
         field.advance (dt);
+        if (gonio.isVisible())
+            gonio.advance (dt);
+        if (phase.isVisible())
+            phase.repaint();
         spectrogram.advance (dt);
         spectrum.repaint();
         field.repaint();
@@ -1128,6 +1142,7 @@ void Workspace::advanceFrame (float dt)
     if (++frame % slowDivider == 0)
     {
         stats.refresh();
+        streaming.refresh();
         history.refresh();
         syncReference();   // picks up a capture made in another instance
 
@@ -1145,8 +1160,12 @@ void Workspace::advanceFrame (float dt)
 namespace
 {
 // left to right in the header: the analysers, then the meters, then the numbers
-constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pHistory, pVu, pLevels, pStats };
+constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pGonio, pPhase,
+                                         pHistory, pVu, pLevels, pStats, pStreaming };
 }
+
+/** Too narrow for a switch per panel: show one PANELS menu instead. */
+static bool compactToggles (int width)    { return width / numPanels < 46; }
 
 juce::Rectangle<int> PanelToggles::cell (int position) const
 {
@@ -1157,6 +1176,9 @@ juce::Rectangle<int> PanelToggles::cell (int position) const
 
 int PanelToggles::positionAt (juce::Point<int> p) const
 {
+    if (compactToggles (getWidth()))
+        return getLocalBounds().withSizeKeepingCentre (180, getHeight()).contains (p) ? 0 : -1;
+
     for (int i = 0; i < numPanels; ++i)
         if (cell (i).contains (p))
             return i;
@@ -1166,6 +1188,18 @@ int PanelToggles::positionAt (juce::Point<int> p) const
 void PanelToggles::paint (juce::Graphics& g)
 {
     const auto& t = ui.theme;
+    if (compactToggles (getWidth()))
+    {
+        int on = 0;
+        for (int i = 0; i < numPanels; ++i)
+            on += processor.getSetting (Workspace::panelSetting (i)) != 0 ? 1 : 0;
+        g.setFont (capsFont());
+        g.setColour (hovered >= 0 ? t.text : t.dim);
+        g.drawText ("PANELS (" + juce::String (on) + " OF " + juce::String (numPanels) + ")",
+                    getLocalBounds(), juce::Justification::centred, false);
+        return;
+    }
+
     g.setFont (capsFont (cell (0).getWidth() < 52 ? 8.5f : 9.5f).withExtraKerningFactor (0.08f));
 
     for (int i = 0; i < numPanels; ++i)
@@ -1209,6 +1243,8 @@ juce::String PanelToggles::getTooltip()
     const int position = positionAt (getMouseXYRelative());
     if (position < 0)
         return {};
+    if (compactToggles (getWidth()))
+        return "Show or hide panels. Widen the window to get a switch for each panel here.";
     const int panel = toggleOrder[position];
     const bool on = processor.getSetting (Workspace::panelSetting (panel)) != 0;
     return juce::String (on ? "Click to hide: " : "Click to show: ") + help::panel (panel);
@@ -1216,6 +1252,28 @@ juce::String PanelToggles::getTooltip()
 
 void PanelToggles::mouseUp (const juce::MouseEvent& e)
 {
+    if (compactToggles (getWidth()))
+    {
+        if (positionAt (e.getPosition()) < 0)
+            return;
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        menu.addSectionHeader ("Panels");
+        for (int i = 0; i < numPanels; ++i)
+            menu.addItem (1 + toggleOrder[i], Workspace::panelName (toggleOrder[i]), true,
+                          processor.getSetting (Workspace::panelSetting (toggleOrder[i])) != 0);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMinimumWidth (190),
+                            [safe = juce::Component::SafePointer<PanelToggles> (this)] (int result)
+                            {
+                                if (safe != nullptr && result > 0 && safe->onToggle)
+                                {
+                                    safe->onToggle (result - 1);
+                                    safe->repaint();
+                                }
+                            });
+        return;
+    }
+
     const int position = positionAt (e.getPosition());
     if (position >= 0 && onToggle)
         onToggle (toggleOrder[position]);

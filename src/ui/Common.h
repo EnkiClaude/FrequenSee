@@ -117,6 +117,7 @@ struct Ui
     bool  drift      = true;
     float rangeDb    = 90.0f;
     float targetLufs = -14.0f;
+    int   historySpan = 1;      // 1 min, 2 min, 5 min, whole song
 
     // Reference spectrum (stereo sum, untilted dBFS per display point; empty = none)
     std::vector<float> reference;

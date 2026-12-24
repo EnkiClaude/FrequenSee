@@ -40,6 +40,17 @@ inline const char* panel (int index)
         // VU
         "VU meters: average (RMS) level with the slow needle of a classic analogue meter, which "
         "follows perceived level rather than peaks. 0 VU equals the reference level in Settings.",
+        // streaming
+        "Streaming: how much each service turns your track up or down when it plays, from its integrated "
+        "loudness and true peak. Click LISTEN on a row to hear the track at that level; the plugin's output "
+        "changes while listening, and goes back to normal when you click again or close the window.",
+        // goniometer
+        "Goniometer: every sample plotted with mid upwards and side sideways. Mono is a vertical line, "
+        "a wide mix a broad cloud, left-heavy material leans to L; anything spreading horizontally is out "
+        "of phase and will cancel in mono. The display gain adjusts itself so quiet material still shows.",
+        // phase by frequency
+        "Phase by frequency: correlation of each part of the spectrum. Up (+1) is mono, around 0 is wide, "
+        "down (red) is out of phase. Bass should stay near +1; quiet bands are dimmed.",
     };
     return tips[index];
 }
@@ -99,6 +110,7 @@ inline const char* setting (const char* id)
         { "wavecolour",   "Colour the waveform by frequency content, or with the theme colours." },
         { "scopetime",    "How much time the oscilloscope shows across its width." },
         { "vuref",        "The digital level that reads 0 VU. -18 dBFS is the common studio standard." },
+        { "historyspan",  "How much time the loudness history shows. Whole song shows everything since the last reset (up to 30 minutes), with the loudest section and any true-peak overs marked." },
         { "lowfreq",      "Upper edge of the low-end mono check. 120 Hz suits most music; use 80 Hz for wide sub-heavy styles, 150-200 Hz for club and vinyl masters." },
         { "poptop",       "Keep popped-out panels above other windows, including your DAW." },
     };

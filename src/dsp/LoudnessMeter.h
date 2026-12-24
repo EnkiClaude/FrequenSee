@@ -24,7 +24,7 @@ namespace af
 class LoudnessMeter
 {
 public:
-    static constexpr int   historySize = 1200;   // 100 ms hops -> two minutes
+    static constexpr int   historySize = 18000;  // 100 ms hops -> 30 minutes
     static constexpr float silence     = -120.0f;
 
     void prepare (double newSampleRate, int channels)
@@ -167,7 +167,9 @@ public:
     // entry i lives at index (i % historySize).
     std::array<std::atomic<float>, historySize> historyM {};
     std::array<std::atomic<float>, historySize> historyS {};
+    std::array<std::atomic<float>, historySize> historyP {};   // true-peak maximum of each 100 ms, dBTP
     std::atomic<uint32_t> historyCount { 0 };
+    std::atomic<uint32_t> historyStart { 0 };   // historyCount at the last reset: where the "whole song" begins
 
 private:
     //==============================================================================
@@ -387,6 +389,7 @@ private:
         const uint32_t count = historyCount.load (std::memory_order_relaxed);
         historyM[count % historySize].store (lm, std::memory_order_relaxed);
         historyS[count % historySize].store (ls, std::memory_order_relaxed);
+        historyP[count % historySize].store (toDb (hopPeaks[(size_t) ((hopIndex - 1 + numHops) % numHops)]), std::memory_order_relaxed);
         historyCount.store (count + 1, std::memory_order_release);
 
         if (hopsDone >= 4 && lm > gateFloor)
@@ -504,6 +507,7 @@ private:
         truePeakMax.store (silence); peakShort.store (silence);
         momentaryMax.store (silence); shortTermMax.store (silence);
         overs.store (0); wasOver = false;
+        historyStart.store (historyCount.load());
     }
 
     //==============================================================================

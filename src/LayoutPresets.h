@@ -42,25 +42,25 @@ inline const std::vector<LayoutPreset>& builtInLayouts()
 
         {   // spectrum and its history on the left, stereo image and waveform shape on the right
             PanelLayout l;
-            l.rows.push_back ({ 0.86f, { Column { 0.58f, { Item { pSpectrum, 0.60f }, Item { pSpectrogram, 0.40f }, Item { pWaveform, 0.25f }, Item { pHistory, 0.25f } } },
+            l.rows.push_back ({ 0.86f, { Column { 0.58f, { Item { pSpectrum, 0.55f }, Item { pSpectrogram, 0.25f }, Item { pPhase, 0.20f }, Item { pWaveform, 0.25f }, Item { pHistory, 0.25f } } },
                                          Column { 0.04f, { Item { pLevels, 1.0f } } },
-                                         Column { 0.38f, { Item { pField, 0.60f }, Item { pScope, 0.40f }, Item { pVu, 0.35f } } } } });
+                                         Column { 0.38f, { Item { pField, 0.55f }, Item { pGonio, 0.45f }, Item { pScope, 0.40f }, Item { pVu, 0.35f }, Item { pStreaming, 0.4f } } } } });
             l.rows.push_back ({ 0.14f, { Column { 1.0f, { Item { pStats, 1.0f } } } } });
-            v.push_back ({ "Mixing", l, panels ({ pSpectrum, pSpectrogram, pField, pScope, pLevels, pStats }) });
+            v.push_back ({ "Mixing", l, panels ({ pSpectrum, pSpectrogram, pPhase, pField, pGonio, pLevels, pStats }) });
         }
         {   // loudness first: readouts as a block, history under the spectrum, the whole track below
             PanelLayout l;
-            l.rows.push_back ({ 0.82f, { Column { 0.56f, { Item { pSpectrum, 0.55f }, Item { pSpectrogram, 0.40f }, Item { pHistory, 0.45f } } },
+            l.rows.push_back ({ 0.82f, { Column { 0.56f, { Item { pSpectrum, 0.55f }, Item { pSpectrogram, 0.40f }, Item { pPhase, 0.3f }, Item { pHistory, 0.45f } } },
                                          Column { 0.04f, { Item { pLevels, 1.0f } } },
-                                         Column { 0.40f, { Item { pStats, 0.52f }, Item { pField, 0.48f }, Item { pScope, 0.4f }, Item { pVu, 0.4f } } } } });
+                                         Column { 0.40f, { Item { pStats, 0.50f }, Item { pStreaming, 0.50f }, Item { pField, 0.48f }, Item { pGonio, 0.4f }, Item { pScope, 0.4f }, Item { pVu, 0.4f } } } } });
             l.rows.push_back ({ 0.18f, { Column { 1.0f, { Item { pWaveform, 1.0f } } } } });
-            v.push_back ({ "Mastering", l, panels ({ pSpectrum, pHistory, pLevels, pStats, pField, pWaveform }) });
+            v.push_back ({ "Mastering", l, panels ({ pSpectrum, pHistory, pLevels, pStats, pStreaming, pWaveform }) });
         }
         {   // just the essentials
             PanelLayout l;
             l.rows.push_back ({ 0.85f, { Column { 0.70f, { Item { pSpectrum, 0.70f }, Item { pSpectrogram, 0.3f }, Item { pWaveform, 0.3f }, Item { pHistory, 0.3f } } },
                                          Column { 0.04f, { Item { pLevels, 1.0f } } },
-                                         Column { 0.26f, { Item { pField, 0.5f }, Item { pScope, 0.5f }, Item { pVu, 0.5f } } } } });
+                                         Column { 0.26f, { Item { pField, 0.5f }, Item { pScope, 0.5f }, Item { pVu, 0.5f }, Item { pGonio, 0.5f }, Item { pPhase, 0.5f }, Item { pStreaming, 0.5f } } } } });
             l.rows.push_back ({ 0.15f, { Column { 1.0f, { Item { pStats, 1.0f } } } } });
             v.push_back ({ "Minimal", l, panels ({ pSpectrum, pLevels, pStats }) });
         }
@@ -68,12 +68,13 @@ inline const std::vector<LayoutPreset>& builtInLayouts()
             PanelLayout l;
             l.rows.push_back ({ 1.0f, { Column { 0.56f, { Item { pVu, 0.50f }, Item { pHistory, 0.50f }, Item { pSpectrum, 0.5f }, Item { pSpectrogram, 0.4f }, Item { pWaveform, 0.3f } } },
                                         Column { 0.04f, { Item { pLevels, 1.0f } } },
-                                        Column { 0.40f, { Item { pStats, 1.0f }, Item { pField, 0.6f }, Item { pScope, 0.5f } } } } });
-            v.push_back ({ "Meters", l, panels ({ pVu, pHistory, pLevels, pStats }) });
+                                        Column { 0.40f, { Item { pStats, 0.55f }, Item { pGonio, 0.45f }, Item { pField, 0.6f }, Item { pScope, 0.5f }, Item { pPhase, 0.4f }, Item { pStreaming, 0.5f } } } } });
+            v.push_back ({ "Meters", l, panels ({ pVu, pHistory, pLevels, pStats, pGonio }) });
         }
 
         v.push_back ({ "Everything", PanelLayout::defaults(),
-                       panels ({ pSpectrum, pSpectrogram, pWaveform, pHistory, pField, pScope, pVu, pLevels, pStats }) });
+                       panels ({ pSpectrum, pSpectrogram, pWaveform, pHistory, pField, pScope, pVu, pLevels, pStats,
+                                 pStreaming, pGonio, pPhase }) });
 
         return v;   // the self-test checks that every layout is valid
     }();
