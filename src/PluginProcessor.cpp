@@ -190,9 +190,15 @@ void FrequenSeeProcessor::mixReference (juce::AudioBuffer<float>& buffer) noexce
             if (! ok)
                 continue;   // nothing to play: keep this track
             const float a = 1.0f - m, b = m * gain;
-            out[0][pos + i] = out[0][pos + i] * a + ref[0][i] * b;
             if (out[1] != out[0])
+            {
+                out[0][pos + i] = out[0][pos + i] * a + ref[0][i] * b;
                 out[1][pos + i] = out[1][pos + i] * a + ref[1][i] * b;
+            }
+            else   // mono bus: hear both sides of the reference
+            {
+                out[0][pos + i] = out[0][pos + i] * a + 0.5f * (ref[0][i] + ref[1][i]) * b;
+            }
         }
     }
 }

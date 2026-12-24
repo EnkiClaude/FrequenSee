@@ -596,6 +596,32 @@ void runReferenceFileChecks()
         refFile.deleteFile();
     }
 
+    // A/B on a mono bus: the reference is folded to mono (a left-only tone comes out 6 dB down)
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 6.0, [amp] (int64_t n, float& l, float& r) { l = (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)); r = 0.0f; });
+        auto processor = std::make_unique<FrequenSeeProcessor>();
+        processor->setPlayConfigDetails (1, 1, 48000.0, 480);
+        processor->prepareToPlay (48000.0, 480);
+        processor->referencePlayer.load (refFile);
+        processor->referenceGainDb.store (0.0f);
+        processor->listenReference.store (true);
+        juce::AudioBuffer<float> buffer (1, 480);
+        juce::MidiBuffer midi;
+        double rms = 0.0;
+        for (int b = 0; b < 200; ++b)
+        {
+            buffer.clear();
+            processor->processBlock (buffer, midi);
+            if (b >= 150)
+                rms += buffer.getRMSLevel (0, 0, 480) / 50.0;
+            juce::Thread::sleep (1);
+        }
+        check ("A/B on a mono bus: both sides folded in (dBFS RMS)", 20.0 * std::log10 (juce::jmax (1.0e-9, rms)), -23.0 - 3.01 - 6.02, 0.3);
+        processor.reset();
+        refFile.deleteFile();
+    }
+
     // A/B follows the song position: tone for the first 3 s of the file, silence after
     {
         const auto refFile = juce::File::createTempFile (".wav");
@@ -626,6 +652,57 @@ void runReferenceFileChecks()
         check ("A/B follows the song: at 1 s the tone plays (dBFS RMS)", levelAt (1.0), -26.0, 0.3);
         check ("A/B follows the song: at 4 s it is silent (dBFS RMS)", juce::jmax (-100.0, levelAt (4.0)), -100.0, 1.0);
         check ("A/B follows the song: at 7 s it has looped to 1 s (dBFS RMS)", levelAt (7.0), -26.0, 0.3);
+        player.reset();
+        refFile.deleteFile();
+    }
+
+    // a 50 ms reference: loops without gaps in both modes, and survives a sample-rate change
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 0.05, [amp] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * 1000.0 * (double) n / fs)); });
+        auto player = std::make_unique<af::ReferencePlayer>();
+        player->prepare (fs, 480);
+        check ("short reference: opens", player->load (refFile) ? 1.0 : 0.0, 1.0, 0.0);
+        float l[480], r[480];
+        float* out[2] = { l, r };
+        auto level = [&] (double hostStart)
+        {
+            double rms = 0.0;
+            for (int b = 0; b < 80; ++b)
+            {
+                std::fill (l, l + 480, 0.0f);
+                std::fill (r, r + 480, 0.0f);
+                player->render (out, 480, 1.0f, 1.0f, hostStart < 0.0 ? -1.0 : hostStart + b * 0.01);
+                if (b >= 60)
+                {
+                    double sum = 0.0;
+                    for (float v : l) sum += (double) v * v;
+                    rms += std::sqrt (sum / 480.0) / 20.0;
+                }
+                juce::Thread::sleep (2);
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms));
+        };
+        check ("short reference: plays freely, looping (dBFS RMS)", level (-1.0), -26.0, 0.5);
+        check ("short reference: follows the song at 12.3 s (dBFS RMS)", level (12.3), -26.0, 0.5);
+        player->prepare (96000.0, 1024);
+        double rms = 0.0;
+        float l2[1024], r2[1024];
+        float* out2[2] = { l2, r2 };
+        for (int b = 0; b < 80; ++b)
+        {
+            std::fill (l2, l2 + 1024, 0.0f);
+            std::fill (r2, r2 + 1024, 0.0f);
+            player->render (out2, 1024, 1.0f, 1.0f, -1.0);
+            if (b >= 60)
+            {
+                double sum = 0.0;
+                for (float v : l2) sum += (double) v * v;
+                rms += std::sqrt (sum / 1024.0) / 20.0;
+            }
+            juce::Thread::sleep (2);
+        }
+        check ("short reference: after a change to 96 kHz (dBFS RMS)", 20.0 * std::log10 (juce::jmax (1.0e-9, rms)), -26.0, 0.5);
         player.reset();
         refFile.deleteFile();
     }
