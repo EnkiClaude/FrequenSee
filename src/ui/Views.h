@@ -3211,7 +3211,7 @@ public:
             if (ui.soloBand == b)
             {
                 g.setColour (t.warn.withAlpha (0.10f));
-                g.fillRoundedRectangle (col.withBottom (labels.getBottom()).reduced (2.0f, -2.0f), 5.0f);
+                g.fillRoundedRectangle (col.withTop (values.getY()).withBottom (labels.getBottom()).reduced (2.0f, -2.0f), 5.0f);
             }
             const auto inner = col.reduced (juce::jmin (12.0f, cw * 0.18f), 0.0f);
             const float target = a.hasTarget ? a.target[(size_t) b] : 0.0f;

@@ -884,6 +884,7 @@ bool renderSnapshot (const juce::StringArray& args)
             }
             std::printf ("A/B available: %s\n", ws.canListenToReference() ? "yes" : "no");
             ws.toggleReferenceListen();
+            ws.setMonitor (af::Monitor::mono, 1);   // mono, bass solo
             view->resized();
             refFile.deleteFile();
         }
