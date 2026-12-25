@@ -28,7 +28,8 @@ inline const char* panel (int index)
         "Level meters: true (inter-sample) peak of the left and right channels. The line marks the "
         "highest peak since reset; the bars turn red above -1 dBTP.",
         // readouts
-        "Mastering readouts. Hover a number for what it means; click for the loudness report.",
+        "Mastering readouts. Hover a number for what it means; click to copy or export the loudness report, "
+        "the loudness timeline or the moments (CSV), save a snapshot of the window, or reset the measurement.",
         // waveform
         "Waveform: the last 17 seconds, coloured by what dominates: red for lows, green for mids, "
         "blue for highs, and blends in between.",

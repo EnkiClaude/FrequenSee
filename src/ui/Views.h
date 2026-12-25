@@ -2576,7 +2576,7 @@ public:
         const int index = tileAt (p);
         if (index < 0)
             return {};
-        return juce::String (help::readout (index)) + "\n\nClick to copy or export the loudness report.";
+        return juce::String (help::readout (index)) + "\n\nClick to copy the loudness report, export it, the loudness timeline or the moments (CSV), save a snapshot, or reset.";
     }
 
     void resized() override
