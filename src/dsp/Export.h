@@ -153,6 +153,19 @@ inline juce::String momentsText (const std::vector<Moment>& moments)
     return s;
 }
 
+/** The moments as CSV for spreadsheets or DAW markers:
+    kind,start_s,end_s,value,unit  (times in seconds since the reset). */
+inline juce::String momentsCsv (const std::vector<Moment>& moments)
+{
+    static const char* kinds[] = { "over", "clip", "out_of_phase", "loudest" };
+    static const char* units[] = { "dBTP", "clipped_steps", "correlation", "LUFS_short_term" };
+    juce::String s = "kind,start_s,end_s,value,unit\n";
+    for (const auto& m : moments)
+        s << kinds[m.kind] << "," << juce::String (m.start, 1) << "," << juce::String (m.end, 1) << ","
+          << juce::String (m.value, m.kind == Moment::phase ? 2 : 1) << "," << units[m.kind] << "\n";
+    return s;
+}
+
 /** The checks as text lines: "[PASS] Loudness  -14.1 LUFS  on target". */
 inline juce::String checksText (const std::vector<checks::Result>& results, int profile)
 {

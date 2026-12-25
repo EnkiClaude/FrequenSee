@@ -283,6 +283,9 @@ void runDetailChecks()
         check ("moments: clipping starts at (s)", startOf (af::exporting::Moment::clip), 20.0, 0.2);
         check ("moments: out of phase from (s)", startOf (af::exporting::Moment::phase), 30.0, 0.5);
         std::printf ("%s", af::exporting::momentsText (moments).toRawUTF8());
+        const auto csvLines = juce::StringArray::fromLines (af::exporting::momentsCsv (moments).trim());
+        check ("moments CSV: header plus one row per moment", csvLines.size(), (double) moments.size() + 1.0, 0.0);
+        check ("moments CSV: clip row at 20 s", csvLines.joinIntoString ("|").contains ("clip,20.0,") ? 1.0 : 0.0, 1.0, 0.0);
     }
 
     {   // monitor: mono cancels an inverted pair, side keeps it; band solo passes its band only

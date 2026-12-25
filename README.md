@@ -114,7 +114,9 @@ ATSC A/85 (-24), club (-9) and loud master (-11), in Settings → Loudness.
 range, true peak, overs, PLR, maxima, sample peak, clips, DC offset, the checks and the tonal
 balance as text, ready to paste into notes or an email to a client. The same menu can
 **Export report…** to a text file, **Export loudness timeline (CSV)…** (momentary, short-term
-and true peak every 100 ms since reset, for a spreadsheet) and **Save window snapshot (PNG)…**.
+and true peak every 100 ms since reset, for a spreadsheet), **Export moments (CSV)…** (each over,
+clip, out-of-phase stretch and the loudest part with start and end times, handy for placing DAW
+markers) and **Save window snapshot (PNG)…**.
 
 **Reference spectrum** – compare your track's tonal balance against another one:
 

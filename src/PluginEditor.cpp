@@ -883,6 +883,12 @@ void Workspace::exportFile (int what)
         chooseSaveFile ("Export loudness timeline", exporting::defaultName ("loudness", ".csv"), "*.csv",
                         [csv, fail] (const juce::File& f) { if (! f.replaceWithText (csv)) fail (f); });
     }
+    else if (what == 3)
+    {
+        const auto csv = exporting::momentsCsv (exporting::findMoments (processor.meter));
+        chooseSaveFile ("Export moments", exporting::defaultName ("moments", ".csv"), "*.csv",
+                        [csv, fail] (const juce::File& f) { if (! f.replaceWithText (csv)) fail (f); });
+    }
     else if (what == 2 && editor != nullptr)
     {
         const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);

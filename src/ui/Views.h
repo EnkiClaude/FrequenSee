@@ -2543,6 +2543,7 @@ public:
         menu.addSeparator();
         menu.addItem (3, "Export report...");
         menu.addItem (4, "Export loudness timeline (CSV)...");
+        menu.addItem (6, "Export moments (CSV)...");
         menu.addItem (5, "Save window snapshot (PNG)...");
         menu.addSeparator();
         menu.addItem (2, "Reset measurement");
@@ -2562,7 +2563,7 @@ public:
 
     std::function<void()> onReset;
     std::function<juce::String()> onFullReport;   // the report with checks and tonal balance added
-    std::function<void (int)> onExport;           // 0 report, 1 timeline, 2 snapshot
+    std::function<void (int)> onExport;           // 0 report, 1 timeline, 2 snapshot, 3 moments
 
     juce::String getTooltip() override
     {
