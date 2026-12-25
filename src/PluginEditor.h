@@ -212,6 +212,8 @@ public:
     bool hasReference() const                           { return ! ui.reference.empty(); }
     void showReferenceMenu (juce::Component& target);
 
+    DynamicsView& getDynamicsView() noexcept   { return dynamics; }
+
     /** The loudness report with dynamics, checks and tonal balance. */
     juce::String fullReport() const;
     /** Asks for a file and writes: 0 the report, 1 the loudness timeline (CSV), 2 a PNG of the window. */

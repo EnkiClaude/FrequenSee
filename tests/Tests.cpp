@@ -980,6 +980,11 @@ bool renderSnapshot (const juce::StringArray& args)
                 processor.processBlock (buffer, midi);
                 view->advanceFrame (0.01f);
             }
+            if (std::getenv ("FS_LOUDNESS_DIST") != nullptr)
+            {
+                ws.getDynamicsView().setShowLoudness (true);
+                ws.getDynamicsView().refresh();
+            }
             const auto& a = ws.ui.assessment;
             for (const auto& r : a.results)
                 std::printf ("check %-20s %-14s %d  %s\n", r.name.toRawUTF8(), r.value.toRawUTF8(), (int) r.status, r.advice.toRawUTF8());

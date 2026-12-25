@@ -2961,6 +2961,7 @@ public:
             seenStart = start;
             processed = start;
             histogram.fill (0);
+            loudness.fill (0);
             total = 0;
         }
 
@@ -2978,6 +2979,7 @@ public:
                 peak = juce::jmax (peak, meter.historyP[k % LoudnessMeter::historySize].load (std::memory_order_relaxed));
             const float psr = peak - s;
             histogram[(size_t) juce::jlimit (0, numBins - 1, (int) (psr / binWidth))] += 1;
+            loudness[(size_t) juce::jlimit (0, loudBins - 1, (int) std::floor (s - loudLow))] += 1;
             ++total;
             changed = true;
         }
@@ -2990,6 +2992,8 @@ public:
         next.rms = meter.rmsShort.load (std::memory_order_relaxed);
         next.dc = meter.dcOffset.load (std::memory_order_relaxed);
         next.clips = meter.clips.load (std::memory_order_relaxed);
+        next.integrated = meter.integrated.load (std::memory_order_relaxed);
+        next.shortTerm = meter.shortTerm.load (std::memory_order_relaxed);
         if (changed || ! (next == shown))
         {
             shown = next;
@@ -3017,7 +3021,10 @@ public:
         const auto panel = drawPanel (g, getLocalBounds(), t);
         drawTitle (g, panel, t, "DYNAMICS");
         const float median = medianPsr();
-        drawCornerNote (g, panel, t, median >= 0.0f ? "TYPICAL PSR " + juce::String (median, 1) + " DB" : juce::String ("PLAY TO MEASURE"));
+        if (showLoudness)
+            drawCornerNote (g, panel, t, shown.integrated > -70.0f ? "SHORT-TERM LOUDNESS  INTEGRATED " + juce::String (shown.integrated, 1) : juce::String ("SHORT-TERM LOUDNESS"));
+        else
+            drawCornerNote (g, panel, t, median >= 0.0f ? "TYPICAL PSR " + juce::String (median, 1) + " DB" : juce::String ("PLAY TO MEASURE"));
 
         auto area = panel.reduced (12.0f, 0.0f).withTrimmedTop (28.0f).withTrimmedBottom (10.0f);
         const bool side = area.getWidth() > area.getHeight() * 1.6f;
@@ -3028,9 +3035,25 @@ public:
         else
             area.removeFromBottom (6.0f);
 
-        drawHistogram (g, area, median);
+        histogramArea = area;
+        if (showLoudness)
+            drawLoudness (g, area);
+        else
+            drawHistogram (g, area, median);
         drawNumbers (g, numbers, side);
     }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (histogramArea.contains (e.position))
+        {
+            showLoudness = ! showLoudness;
+            repaint();
+        }
+    }
+
+    bool isShowingLoudness() const noexcept   { return showLoudness; }
+    void setShowLoudness (bool b)             { showLoudness = b; repaint(); }
 
     juce::String getTooltip() override
     {
@@ -3040,6 +3063,13 @@ public:
         for (const auto& c : cells)
             if (c.area.contains (p))
                 return c.tip;
+        if (histogramArea.contains (p))
+            return showLoudness
+                ? juce::String ("Short-term loudness over the song: how much time it spent at each level (1 LU steps). A narrow hill means "
+                                "even loudness, a wide one big changes between parts. The dashed line is your target, the solid one the "
+                                "integrated loudness, the triangle the loudness now. Click to show PSR.")
+                : juce::String ("PSR over the song: how much time it spent at each peak-to-loudness ratio. Below 6 dB sounds squashed, "
+                                "above 9 dB open. The line is the typical (median) PSR, the triangle PSR now. Click to show short-term loudness.");
         return help::panel (pDynamics);
     }
 
@@ -3047,12 +3077,14 @@ private:
     struct Readings
     {
         float psr = -1.0f, crest = -1.0f, plr = -1.0f, samplePeak = -120.0f, rms = -120.0f, dc = 0.0f;
+        float integrated = -100.0f, shortTerm = -100.0f;
         uint32_t clips = 0;
         bool operator== (const Readings& o) const
         {
             auto same = [] (float a, float b) { return std::abs (a - b) < 0.05f; };
             return same (psr, o.psr) && same (crest, o.crest) && same (plr, o.plr) && same (samplePeak, o.samplePeak)
-                && same (rms, o.rms) && std::abs (dc - o.dc) < 1.0e-5f && clips == o.clips;
+                && same (rms, o.rms) && std::abs (dc - o.dc) < 1.0e-5f && clips == o.clips
+                && same (integrated, o.integrated) && same (shortTerm, o.shortTerm);
         }
     };
 
@@ -3132,6 +3164,71 @@ private:
         }
     }
 
+    void drawLoudness (juce::Graphics& g, juce::Rectangle<float> r)
+    {
+        const auto& t = ui.theme;
+        if (r.getHeight() < 30.0f || r.getWidth() < 60.0f)
+            return;
+
+        auto labels = r.removeFromBottom (12.0f);
+        auto xFor = [&] (float lufs) { return r.getX() + r.getWidth() * juce::jlimit (0.0f, 1.0f, (lufs - loudLow) / (float) loudBins); };
+
+        g.setFont (capsFont (9.0f));
+        for (int db = (int) loudLow; db <= (int) loudLow + loudBins; db += 8)
+        {
+            const float x = xFor ((float) db);
+            g.setColour (t.line.withAlpha (0.6f));
+            g.fillRect (x, r.getY(), 1.0f, r.getHeight());
+            g.setColour (t.dim);
+            g.drawText (juce::String (db), juce::Rectangle<float> (x - 14.0f, labels.getY(), 28.0f, 12.0f), juce::Justification::centred, false);
+        }
+
+        if (total == 0)
+        {
+            g.setColour (t.dim);
+            g.setFont (uiFont (11.0f));
+            g.drawText ("Short-term loudness over the song appears here", r, juce::Justification::centred, false);
+            return;
+        }
+
+        uint32_t peak = 1;
+        for (auto n : loudness)
+            peak = juce::jmax (peak, n);
+        const float w = r.getWidth() / (float) loudBins;
+        const float target = ui.targetLufs;
+        for (int b = 0; b < loudBins; ++b)
+        {
+            const uint32_t n = loudness[(size_t) b];
+            if (n == 0)
+                continue;
+            const float lufs = loudLow + (float) b + 0.5f;
+            const float h = r.getHeight() * (float) n / (float) peak;
+            g.setColour ((lufs > target + 3.0f ? t.warn : t.a).withAlpha (0.85f));
+            g.fillRect (r.getX() + w * (float) b + 0.5f, r.getBottom() - h, juce::jmax (1.0f, w - 1.0f), h);
+        }
+
+        // target (dashed) and integrated (solid)
+        {
+            const float x = xFor (target);
+            const float dash[] = { 3.0f, 3.0f };
+            g.setColour (t.dim);
+            g.drawDashedLine (juce::Line<float> (x, r.getY(), x, r.getBottom()), dash, 2, 1.0f);
+        }
+        if (shown.integrated > -70.0f)
+        {
+            g.setColour (t.text);
+            g.fillRect (xFor (shown.integrated) - 0.5f, r.getY(), 1.5f, r.getHeight());
+        }
+        if (shown.shortTerm > -70.0f)
+        {
+            const float x = xFor (shown.shortTerm);
+            juce::Path p;
+            p.addTriangle (x - 4.0f, r.getBottom() + 1.0f, x + 4.0f, r.getBottom() + 1.0f, x, r.getBottom() - 6.0f);
+            g.setColour (t.text);
+            g.fillPath (p);
+        }
+    }
+
     uint32_t overflow (int bins) const
     {
         uint32_t n = 0;
@@ -3186,8 +3283,13 @@ private:
 
     Ui& ui;
     LoudnessMeter& meter;
+    static constexpr int loudBins = 40;          // 1 LU steps
+    static constexpr float loudLow = -40.0f;     // LUFS at the left edge
     std::array<uint32_t, numBins> histogram {};
+    std::array<uint32_t, loudBins> loudness {};
     uint32_t total = 0, processed = 0, seenStart = 0xffffffffu;
+    bool showLoudness = false;
+    juce::Rectangle<float> histogramArea;
     Readings shown;
     std::vector<Cell> cells;
 };

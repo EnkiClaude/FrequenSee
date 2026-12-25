@@ -90,7 +90,8 @@ same moments.
 **Dynamics** – a histogram of PSR (true peak of the last 3 s minus short-term loudness) over
 the whole song, so you can see at a glance how much of a track is squashed, plus crest factor,
 PLR, sample peak, RMS, DC offset and a clip counter (passages of three or more samples at full
-scale, or any sample over it).
+scale, or any sample over it). Click the histogram to switch it to short-term loudness: how much of the song sat at each
+level, with your target (dashed) and the integrated loudness (solid) marked.
 
 **Tonal balance** – the average spectrum in six broad bands (sub, bass, low mids, mids,
 presence, air) against a target range. With a reference loaded the target is the reference;
