@@ -350,6 +350,10 @@ void runDetailChecks()
         }
     }
 
+    check ("true-peak ceilings: mix, streaming, loud, broadcast",
+           af::checks::truePeakCeiling (0) * 1000 + af::checks::truePeakCeiling (1) * 100 + af::checks::truePeakCeiling (2) * 10 + af::checks::truePeakCeiling (3),
+           -3000.0 - 100.0 - 3.0 - 1.0, 0.01);
+
     // mastering checks
     {
         af::checks::Input in;

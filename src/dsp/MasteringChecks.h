@@ -55,6 +55,13 @@ inline juce::String signedDb (float v, int decimals = 1)
     return (v >= 0.0f ? "+" : "") + juce::String (v, decimals);
 }
 
+/** The highest true peak each profile passes: headroom for a mix, -1 dBTP for
+    streaming and broadcast, a little closer to full scale for a loud master. */
+inline float truePeakCeiling (int profile)
+{
+    return profile == mixing ? -3.0f : (profile == loud ? -0.3f : -1.0f);
+}
+
 inline std::vector<Result> evaluate (const Input& in, int profile)
 {
     std::vector<Result> out;
@@ -98,7 +105,7 @@ inline std::vector<Result> evaluate (const Input& in, int profile)
     // --- True peak -----------------------------------------------------------
     {
         const float tp = in.truePeak;
-        const float limit = profile == mixing ? -3.0f : (profile == loud ? -0.3f : (profile == broadcast ? -1.0f : -1.0f));
+        const float limit = truePeakCeiling (profile);
         const Status st = tp <= limit ? pass : (tp <= 0.0f && profile != broadcast ? warn : fail);
         juce::String advice;
         if (st == pass)

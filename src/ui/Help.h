@@ -90,7 +90,8 @@ inline const char* readout (int index)
         "is very consistent (typical of loud pop and EDM masters); 10 LU and above is dynamic.",
         "True peak: the highest peak since reset, including peaks that happen between samples after "
         "conversion. Keep it under -1 dBTP for streaming so encoding does not clip; the count shows "
-        "how many times it went over.",
+        "how many times it went over. With no overs it shows the headroom left to the ceiling of the "
+        "chosen check profile (-3 for a mix, -1 for streaming or broadcast, -0.3 for a loud master).",
         "PLR (peak to loudness ratio): true peak minus integrated loudness. A high value means punch "
         "and dynamics are left; a very low value (under about 8 dB) means heavy limiting.",
         "PSR (peak to short-term ratio): the same idea for the last 3 seconds, so you can see which "

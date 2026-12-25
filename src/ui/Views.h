@@ -2644,8 +2644,17 @@ public:
         }
         next[2] = { "INTEGRATED", formatLevel (i, -70.0f), delta, t.a };
         next[3] = { "RANGE",      hasI ? juce::String (meter.range.load (std::memory_order_relaxed), 1) : juce::String ("--"), "LU", t.text };
-        next[4] = { "TRUE PEAK",  formatLevel (tp, -100.0f),
-                    overs == 0 ? juce::String ("dBTP") : juce::String ((int) overs) + (overs == 1 ? " over -1 dBTP" : " overs -1 dBTP"),
+        juce::String peakNote = "dBTP";
+        if (overs > 0)
+            peakNote = juce::String ((int) overs) + (overs == 1 ? " over -1 dBTP" : " overs -1 dBTP");
+        else if (hasTp)
+        {
+            // headroom to the ceiling the mastering checks use for the chosen profile
+            const float ceiling = checks::truePeakCeiling (ui.checkProfile);
+            peakNote = tp <= ceiling ? juce::String (ceiling - tp, 1) + " dB under " + juce::String (ceiling, 1)
+                                     : juce::String (tp - ceiling, 1) + " dB over " + juce::String (ceiling, 1);
+        }
+        next[4] = { "TRUE PEAK",  formatLevel (tp, -100.0f), peakNote,
                     tp > -0.05f ? t.hot : (tp > -1.0f ? t.warn : t.text) };
         next[5] = { "PLR",        hasI && hasTp ? juce::String (tp - i, 1) : juce::String ("--"), "dB", t.text };
         next[6] = { "PSR",        s > -70.0f && ps > -100.0f ? juce::String (ps - s, 1) : juce::String ("--"), "dB", t.text };
