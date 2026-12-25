@@ -138,8 +138,14 @@ inline juce::String momentsText (const std::vector<Moment>& moments)
     if (moments.empty())
         return {};
     juce::String s = "Moments (time since reset)\n";
+    constexpr int maxPerKind = 12;   // the CSV export keeps them all
+    int shown[4] = {}, total[4] = {};
+    for (const auto& m : moments)
+        ++total[m.kind];
     for (const auto& m : moments)
     {
+        if (++shown[m.kind] > maxPerKind)
+            continue;
         s << "  " << rangeText (m).paddedRight (' ', 12);
         switch (m.kind)
         {
@@ -150,6 +156,10 @@ inline juce::String momentsText (const std::vector<Moment>& moments)
         }
         s << "\n";
     }
+    static const char* plural[] = { "overs", "clipped stretches", "out-of-phase stretches", "" };
+    for (int k = 0; k < 4; ++k)
+        if (total[k] > maxPerKind)
+            s << "  ...and " << (total[k] - maxPerKind) << " more " << plural[k] << " (Export moments (CSV) lists them all)\n";
     return s;
 }
 

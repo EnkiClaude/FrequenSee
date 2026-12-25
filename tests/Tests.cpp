@@ -285,6 +285,14 @@ void runDetailChecks()
         std::printf ("%s", af::exporting::momentsText (moments).toRawUTF8());
         const auto csvLines = juce::StringArray::fromLines (af::exporting::momentsCsv (moments).trim());
         check ("moments CSV: header plus one row per moment", csvLines.size(), (double) moments.size() + 1.0, 0.0);
+        {
+            std::vector<af::exporting::Moment> many;
+            for (int i = 0; i < 30; ++i)
+                many.push_back ({ af::exporting::Moment::phase, i * 10.0, i * 10.0 + 1.0, -0.5f });
+            const auto text = af::exporting::momentsText (many);
+            check ("moments report: capped at 12 per kind", juce::StringArray::fromLines (text.trim()).size(), 1.0 + 12.0 + 1.0, 0.0);
+            check ("moments report: says how many more", text.contains ("18 more out-of-phase") ? 1.0 : 0.0, 1.0, 0.0);
+        }
         check ("moments CSV: clip row at 20 s", csvLines.joinIntoString ("|").contains ("clip,20.0,") ? 1.0 : 0.0, 1.0, 0.0);
     }
 
