@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - name: macOS (VST3 + AU, universal)
-            os: macos-15   # pinned: macos-latest jobs often waited 15 min for a runner and were cancelled
+            os: macos-latest
             artifact: FrequenSee-macOS
             cmake_args: -G Ninja "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
           - name: Windows (VST3)
