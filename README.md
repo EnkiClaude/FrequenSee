@@ -71,11 +71,53 @@ These three are off by default; switch them on from the top bar.
 
 ![All nine panels](docs/panels.png)
 
+**K-system meters** – Settings → Meters → Level meters switches the level meters from true
+peak to K-20, K-14 or K-12: average (RMS) level with 0 at -20, -14 or -12 dBFS, amber up to +4
+and red above, with each channel's peak as a thin line. The highest true peak since reset is
+shown above the bars in every mode.
+
+**Mastering checks** – a checklist of the whole measurement, each item passed, worth a look or
+failed, with a line of advice: loudness, true peak, clipping, dynamics (PLR), loudness range, mono
+compatibility, low end, balance, DC offset and tonal balance. **Check for** (click the panel's
+corner caption, or Settings → Checks) sets the limits used: a mix going to mastering (headroom,
+-3 dBTP), a streaming master (target ±1 LU, -1 dBTP), a loud club master or broadcast delivery
+(EBU R128, ±0.5 LU).
+
+Hover a check for when things happened: the times of overs, clips, stretches out of phase and
+the loudest 3 seconds (since reset), so you know where to listen. The exported report lists the
+same moments.
+
+**Dynamics** – a histogram of PSR (true peak of the last 3 s minus short-term loudness) over
+the whole song, so you can see at a glance how much of a track is squashed, plus crest factor,
+PLR, sample peak, RMS, DC offset and a clip counter (passages of three or more samples at full
+scale, or any sample over it). Click the histogram to switch it to short-term loudness: how much of the song sat at each
+level, with your target (dashed) and the integrated loudness (solid) marked.
+
+**Tonal balance** – the average spectrum in six broad bands (sub, bass, low mids, mids,
+presence, air) against a target range. With a reference loaded the target is the reference;
+otherwise one of four rough curves (Balanced, Bass heavy, Warm, Bright) in Settings → Checks.
+Levels are relative to the middle of the spectrum, so loudness does not matter.
+
+![Checks, tonal balance and dynamics](docs/checks.png)
+
+**Reference compare** – with a reference loaded, this track against it in the same six bands:
+**tone** (level difference with loudness matched), **width** (difference in the side share of
+each band, so you can see where your mix is wider or narrower) and **punch** (difference in how
+far each band's loud moments rise above its typical level, a sign of compression). Zero means
+the same as the reference. A file reference carries all three; a captured one too.
+
+![Reference compare](docs/compare.png)
+
 **Loudness targets** – Spotify / YouTube (-14 LUFS), Apple Music (-16), EBU R128 (-23),
 ATSC A/85 (-24), club (-9) and loud master (-11), in Settings → Loudness.
 
-**Loudness report** – click the readouts for **Copy loudness report**: integrated, range, true
-peak, overs, PLR and maxima as text, ready to paste into notes or an email to a client.
+**Loudness report and export** – click the readouts for **Copy loudness report**: integrated,
+range, true peak, overs, PLR, maxima, sample peak, clips, DC offset, the checks and the tonal
+balance as text, ready to paste into notes or an email to a client. The same menu can
+**Export report…** to a text file, **Export loudness timeline (CSV)…** (momentary, short-term
+and true peak every 100 ms since reset, for a spreadsheet), **Export moments (CSV)…** (each over,
+clip, out-of-phase stretch and the loudest part with start and end times, handy for placing DAW
+markers) and **Save window snapshot (PNG)…**.
 
 **Reference spectrum** – compare your track's tonal balance against another one:
 
@@ -91,6 +133,19 @@ peak, overs, PLR and maxima as text, ready to paste into notes or an email to a 
    master. Hovering the spectrum shows how many dB you are above or below it at that frequency.
 3. **Match level** (on by default) shifts the reference to your track's level, so a louder
    reference shows differences in tone, not volume.
+
+4. **Listen (A/B)** – with a reference loaded from a file, click **A/B** in the top bar (or
+   **REF → Listen to the reference**) to hear the reference through the plugin instead of your
+   track, at the same loudness when Match level is on, so you compare by ear without the louder
+   one winning. While the host plays, the reference follows the song position (bar 1 lines up with
+   its start); an amber strip along the top shows when you are hearing it. The meters keep
+   measuring your track. Click again to go back; the switch crossfades in 30 ms.
+
+5. **Monitor** – the MONITOR button in the top bar lets you listen in mono, to the side signal
+   only (what disappears in mono), left or right only, or solo one of the six tonal bands. You can
+   also click a band in the Tonal balance or Reference compare panel to solo it. It works on the
+   reference during A/B too, so you can compare just the lows of both. Only the output changes;
+   switching fades over 20 ms and everything returns to normal when you close the window.
 
 The reference is saved with the project. **RESET** restarts the loudness measurement and the
 average together.
@@ -117,7 +172,7 @@ saved layouts are kept in your user folder and are available in every project.
   right, top or bottom half of another panel, or on the very top or bottom of the window to
   give it a full-width row. The readouts reflow into a strip, a block or a sidebar.
 - **Show or hide a panel:** click its name in the top bar (SPEC, SGRAM, WAVE, SCOPE, FIELD,
-  HIST, VU, PEAK, STATS); an underline marks the ones that are on. The same switches are
+  GONIO, PHASE, TONAL, HIST, VU, PEAK, DYN, STATS, CHECK, STREAM); an underline marks the ones that are on. The same switches are
   in Settings → Panels, where **Reset layout** puts everything back.
 - **Pop a panel out:** hover its top edge and click the small window icon in its top-right
   corner. The panel moves into a floating window of its own that you can resize and put on

@@ -6,7 +6,7 @@ namespace af
 {
 
 enum Panel { pSpectrum = 0, pHistory, pField, pLevels, pStats, pWaveform, pScope, pSpectrogram, pVu,
-             pStreaming, pGonio, pPhase, numPanels };
+             pStreaming, pGonio, pPhase, pChecks, pDynamics, pTonal, pCompare, numPanels };
 
 /** Where each visual sits. The window is a stack of rows; a row is a line of
     columns; a column is a stack of panels. Every size is a relative weight, so
@@ -26,7 +26,7 @@ struct PanelLayout
         PanelLayout l;
         l.rows.push_back ({ 0.87f, { { 0.60f, { { pSpectrum, 0.52f }, { pSpectrogram, 0.34f }, { pPhase, 0.28f }, { pWaveform, 0.21f }, { pHistory, 0.27f } } },
                                      { 0.04f, { { pLevels, 1.0f } } },
-                                     { 0.36f, { { pField, 0.58f }, { pGonio, 0.5f }, { pScope, 0.34f }, { pVu, 0.34f }, { pStreaming, 0.5f } } } } });
+                                     { 0.36f, { { pField, 0.58f }, { pGonio, 0.5f }, { pScope, 0.34f }, { pVu, 0.34f }, { pStreaming, 0.5f }, { pChecks, 0.6f }, { pTonal, 0.45f }, { pDynamics, 0.45f }, { pCompare, 0.45f } } } } });
         l.rows.push_back ({ 0.13f, { { 1.0f, { { pStats, 1.0f } } } } });
         return l;
     }

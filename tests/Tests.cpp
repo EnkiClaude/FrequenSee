@@ -210,6 +210,220 @@ void runAuditChecks()
     check ("average level independent of FFT size (dB)", levelAt1k[1] - levelAt1k[0], 0.0, 0.5);
 }
 
+void runDetailChecks()
+{
+    auto sineGen = [] (double hz, double amp) { return [=] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * hz * (double) n / fs)); }; };
+    {   // a sine: sample peak = amplitude, RMS 3 dB lower, crest 3 dB, no clips, no DC
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 5.0, n, sineGen (1000.0, 0.5));
+        check ("sine -6 dBFS: sample peak", m.samplePeakMax.load(), -6.02, 0.05);
+        check ("sine -6 dBFS: RMS of 3 s", m.rmsShort.load(), -9.03, 0.05);
+        check ("sine: crest factor (dB)", m.samplePeakShort.load() - m.rmsShort.load(), 3.01, 0.05);
+        check ("sine: clips", (double) m.clips.load(), 0.0, 0.0);
+        check ("sine: DC offset (%)", m.dcOffset.load() * 100.0, 0.0, 0.01);
+        check ("sine: overall correlation", m.correlationOverall.load(), 1.0, 0.001);
+        check ("sine -6 dBFS: K-system RMS", m.rmsDb[0].load(), -9.03, 0.05);
+    }
+    {   // DC: a 1% offset on both channels
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 6.0, n, [] (int64_t i, float& l, float& r) { l = r = (float) (0.01 + 0.3 * std::sin (twoPi * 200.0 * (double) i / fs)); });
+        check ("1% DC offset (%)", m.dcOffset.load() * 100.0, 1.0, 0.01);
+    }
+    {   // clipping: three separate hard-clipped bursts, each counted once
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        for (int burst = 0; burst < 3; ++burst)
+        {
+            feed (m, 0.2, n, [] (int64_t i, float& l, float& r) { l = r = (float) juce::jlimit (-1.0, 1.0, 1.5 * std::sin (twoPi * 100.0 * (double) i / fs)); });
+            feed (m, 0.5, n, sineGen (100.0, 0.3));
+        }
+        // 0.2 s of a clipped 100 Hz sine has 40 or 41 flat tops, depending on phase; each is one passage
+        check ("clipped sine bursts: clips", (double) m.clips.load(), 3.0 * 41.0, 3.0);
+        const double before = (double) m.clips.load();
+        feed (m, 1.0, n, [] (int64_t i, float& l, float& r) { l = r = (i % 4800) == 0 ? 1.2f : 0.0f; });
+        check ("single samples over 0 dBFS count as clips", (double) m.clips.load() - before, 10.0, 0.0);
+    }
+    {   // overall stereo statistics: left twice as loud, decorrelated passage dips the minimum
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 3.0, n, [] (int64_t i, float& l, float& r) { r = (float) (0.2 * std::sin (twoPi * 300.0 * (double) i / fs)); l = 2.0f * r; });
+        check ("left 6 dB louder: overall balance", m.balanceOverall.load(), (1.0 - 4.0) / 5.0, 0.01);
+        feed (m, 2.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.2 * std::sin (twoPi * 300.0 * (double) i / fs)); r = -l; });
+        check ("an out-of-phase passage: lowest correlation", m.correlationMin.load(), -1.0, 0.05);
+    }
+
+    {   // loudness timeline export: one row per 100 ms since the reset, plus a header
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        feed (m, 2.0, n, sineGen (997.0, 0.1));
+        m.requestReset();
+        feed (m, 5.0, n, sineGen (997.0, 0.1));
+        const auto lines = juce::StringArray::fromLines (af::exporting::timelineCsv (m).trim());
+        check ("timeline CSV: rows for 5 s after a reset", lines.size() - 1, 50.0, 1.0);
+        const auto last = juce::StringArray::fromTokens (lines[lines.size() - 1], ",", {});
+        check ("timeline CSV: short-term of a -20 dBFS 997 Hz tone", last[2].getDoubleValue(), -20.0, 0.1);
+    }
+
+    {   // moments: an over, a clipped burst and an out-of-phase stretch, found at the right times
+        auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
+        auto quiet = sineGen (440.0, 0.1);
+        feed (m, 10.0, n, quiet);
+        feed (m, 1.0, n, sineGen (440.0, 0.95));                                            // 10-11 s: over -1 dBTP
+        feed (m, 9.0, n, quiet);
+        feed (m, 0.5, n, [] (int64_t i, float& l, float& r) { l = r = (float) juce::jlimit (-1.0, 1.0, 1.5 * std::sin (twoPi * 100.0 * (double) i / fs)); });   // 20 s: clips
+        feed (m, 9.5, n, quiet);
+        feed (m, 3.0, n, [] (int64_t i, float& l, float& r) { l = (float) (0.1 * std::sin (twoPi * 440.0 * (double) i / fs)); r = -l; });   // 30-33 s
+        feed (m, 3.0, n, quiet);
+        const auto moments = af::exporting::findMoments (m);
+        auto startOf = [&] (af::exporting::Moment::Kind kind)
+        {
+            for (const auto& x : moments)
+                if (x.kind == kind)
+                    return x.start;
+            return -1.0;
+        };
+        check ("moments: over starts at (s)", startOf (af::exporting::Moment::over), 10.0, 0.2);
+        check ("moments: clipping starts at (s)", startOf (af::exporting::Moment::clip), 20.0, 0.2);
+        check ("moments: out of phase from (s)", startOf (af::exporting::Moment::phase), 30.0, 0.5);
+        std::printf ("%s", af::exporting::momentsText (moments).toRawUTF8());
+        const auto csvLines = juce::StringArray::fromLines (af::exporting::momentsCsv (moments).trim());
+        check ("moments CSV: header plus one row per moment", csvLines.size(), (double) moments.size() + 1.0, 0.0);
+        {
+            std::vector<af::exporting::Moment> many;
+            for (int i = 0; i < 30; ++i)
+                many.push_back ({ af::exporting::Moment::phase, i * 10.0, i * 10.0 + 1.0, -0.5f });
+            const auto text = af::exporting::momentsText (many);
+            check ("moments report: capped at 12 per kind", juce::StringArray::fromLines (text.trim()).size(), 1.0 + 12.0 + 1.0, 0.0);
+            check ("moments report: says how many more", text.contains ("18 more out-of-phase") ? 1.0 : 0.0, 1.0, 0.0);
+        }
+        check ("moments CSV: clip row at 20 s", csvLines.joinIntoString ("|").contains ("clip,20.0,") ? 1.0 : 0.0, 1.0, 0.0);
+    }
+
+    {   // monitor: mono cancels an inverted pair, side keeps it; band solo passes its band only
+        af::Monitor mon;
+        mon.prepare (fs, 480);
+        juce::AudioBuffer<float> buf (2, 480);
+        auto level = [&] (int mode, int band, double hz, bool inverted)
+        {
+            mon.mode.store (mode);
+            mon.band.store (band);
+            double rms = 0.0;
+            int64_t n = 0;
+            for (int b = 0; b < 200; ++b)
+            {
+                for (int i = 0; i < 480; ++i, ++n)
+                {
+                    const float v = (float) (0.5 * std::sin (twoPi * hz * (double) n / fs));
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, inverted ? -v : v);
+                }
+                mon.process (buf);
+                if (b >= 150)
+                    rms += buf.getRMSLevel (0, 0, 480) / 50.0;
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms) / (0.5 / std::sqrt (2.0)));
+        };
+        check ("monitor mono: inverted pair cancels (dB)", juce::jmax (-100.0, level (af::Monitor::mono, -1, 1000.0, true)), -100.0, 1.0);
+        check ("monitor side: inverted pair stays (dB)", level (af::Monitor::side, -1, 1000.0, true), 0.0, 0.1);
+        check ("monitor solo mids: 1.4 kHz passes (dB)", level (af::Monitor::stereo, 3, 1414.0, false), -1.0, 1.0);
+        check ("monitor solo sub: 1.4 kHz is gone (below -40 dB)", juce::jmax (-40.0, level (af::Monitor::stereo, 0, 1414.0, false)), -40.0, 0.01);
+        check ("monitor back to normal: untouched (dB)", level (af::Monitor::stereo, -1, 1000.0, false), 0.0, 0.01);
+
+        // mono and straight back within one block: no gap, no jump
+        {
+            mon.mode.store (af::Monitor::stereo); mon.band.store (-1);
+            juce::AudioBuffer<float> one (2, 480);
+            float worstStep = 0.0f, last = 0.5f;
+            int64_t n = 0;
+            for (int b = 0; b < 20; ++b)
+            {
+                for (int i = 0; i < 480; ++i, ++n)
+                    one.setSample (0, i, 0.5f), one.setSample (1, i, 0.5f);
+                if (b == 5) mon.mode.store (af::Monitor::mono);
+                if (b == 5) { mon.process (one); mon.mode.store (af::Monitor::stereo); }
+                else mon.process (one);
+                for (int i = 0; i < 480; ++i)
+                {
+                    worstStep = juce::jmax (worstStep, std::abs (one.getSample (0, i) - last));
+                    last = one.getSample (0, i);
+                }
+            }
+            check ("monitor toggled back mid-fade: largest step between samples", worstStep, 0.0, 0.01);
+            check ("monitor toggled back mid-fade: ends at full level", last, 0.5, 0.001);
+        }
+    }
+
+    check ("true-peak ceilings: mix, streaming, loud, broadcast",
+           af::checks::truePeakCeiling (0) * 1000 + af::checks::truePeakCeiling (1) * 100 + af::checks::truePeakCeiling (2) * 10 + af::checks::truePeakCeiling (3),
+           -3000.0 - 100.0 - 3.0 - 1.0, 0.01);
+
+    // mastering checks
+    {
+        af::checks::Input in;
+        in.seconds = 120.0f; in.integrated = -14.2f; in.target = -14.0f; in.truePeak = -1.2f; in.range = 6.0f;
+        in.correlation = 0.6f; in.correlationMin = 0.1f; in.lowEnd = 0;
+        auto results = af::checks::evaluate (in, af::checks::streaming);
+        af::checks::Status worst;
+        af::checks::summary (results, worst);
+        check ("clean streaming master: every check passes", worst == af::checks::pass ? 1.0 : 0.0, 1.0, 0.0);
+
+        in.truePeak = 0.4f; in.clips = 5; in.integrated = -7.5f;   // PLR 7.9
+        results = af::checks::evaluate (in, af::checks::streaming);
+        int fails = 0;
+        for (auto& r : results) fails += r.status == af::checks::fail ? 1 : 0;
+        check ("hot master: true peak and clipping fail", (double) fails, 2.0, 0.0);
+        results = af::checks::evaluate (in, af::checks::loud);
+        int loudFails = 0;
+        for (auto& r : results) loudFails += r.status == af::checks::fail ? 1 : 0;
+        check ("same master judged as loud: still fails peak and clips", (double) loudFails, 2.0, 0.0);
+
+        af::checks::Input quiet;
+        quiet.seconds = 1.0f;
+        results = af::checks::evaluate (quiet, af::checks::mixing);
+        af::checks::summary (results, worst);
+        check ("nothing measured yet: no verdict", worst == af::checks::notYet ? 1.0 : 0.0, 1.0, 0.0);
+    }
+
+    // band profile: mono noise has no width, independent noise in each channel about 50%
+    for (int decorrelated = 0; decorrelated < 2; ++decorrelated)
+    {
+        af::SpectrumEngine engine;
+        af::AnalysisFifo fifo;
+        juce::Random rng (3);
+        float l[800], r[800];
+        for (int frame = 0; frame < 300; ++frame)
+        {
+            for (int i = 0; i < 800; ++i)
+            {
+                l[i] = rng.nextFloat() - 0.5f;
+                r[i] = decorrelated ? rng.nextFloat() - 0.5f : l[i];
+            }
+            fifo.push (l, r, 800);
+            engine.update (fifo, fs, 1.0f / 60.0f);
+        }
+        af::SpectrumEngine::BandProfile profile;
+        const bool ok = engine.bandProfile (profile);
+        check (decorrelated ? "band profile: independent noise, mids width" : "band profile: mono noise, mids width",
+               ok ? profile.width[3] : -1.0, decorrelated ? 0.5 : 0.0, 0.05);
+        if (! decorrelated)
+            check ("band profile: steady noise has little punch (dB)", ok ? profile.dynamics[3] : -1.0, 0.5, 1.0);
+    }
+
+    // tonal balance: a spectrum lying on the 4.5 dB/oct line reads flat
+    {
+        float db[af::SpectrumEngine::numPoints];
+        for (int i = 0; i < af::SpectrumEngine::numPoints; ++i)
+            db[i] = -30.0f - 4.5f * af::SpectrumEngine::tiltFactor (i);
+        af::tonal::Levels levels {};
+        const bool ok = af::tonal::fromSpectrum (db, levels);
+        float worst = 0.0f;
+        for (float v : levels) worst = juce::jmax (worst, std::abs (v));
+        check ("tonal balance of a -4.5 dB/oct spectrum: flattest band error (dB)", ok ? worst : 99.0, 0.0, 0.05);
+        for (int i = 0; i < af::SpectrumEngine::numPoints; ++i)
+            if (af::SpectrumEngine::pointFrequency (i) < 60.0f)
+                db[i] += 6.0f;
+        af::tonal::fromSpectrum (db, levels);
+        check ("tonal balance: +6 dB below 60 Hz shows in Sub (dB)", levels[0], 6.0, 0.05);
+    }
+}
+
 void runLowEndChecks()
 {
     // 60 Hz bass plus a mono 2 kHz tone; only the bass's stereo image changes.
@@ -360,6 +574,153 @@ void runReferenceFileChecks()
 
     const auto missing = af::analyseReferenceFile (juce::File::createTempFile (".wav"));
     check ("reference file: unreadable file is refused", missing.ok ? 1.0 : 0.0, 0.0, 0.0);
+
+    // A/B: the processor plays the reference (48 kHz file, 44.1 kHz session) in place of
+    // its input, at the matching gain, and returns to the input when switched back.
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 6.0, [amp] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)); });
+        auto processor = std::make_unique<FrequenSeeProcessor>();
+        processor->setPlayConfigDetails (2, 2, 44100.0, 441);
+        processor->prepareToPlay (44100.0, 441);
+        const bool loaded = processor->referencePlayer.load (refFile);
+        check ("A/B: reference file opens for playback", loaded ? 1.0 : 0.0, 1.0, 0.0);
+        processor->referenceGainDb.store (-6.0f);
+        processor->listenReference.store (true);
+
+        juce::AudioBuffer<float> buffer (2, 441);
+        juce::MidiBuffer midi;
+        auto run = [&] (int blocks)
+        {
+            double rms = 0.0;
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < 441; ++i)
+                    buffer.setSample (0, i, 0.5f * (float) std::sin (twoPi * 200.0 * i / 441.0)), buffer.setSample (1, i, buffer.getSample (0, i));
+                processor->processBlock (buffer, midi);
+                if (b >= blocks - 50)
+                    rms += buffer.getRMSLevel (0, 0, 441) / 50.0;
+                juce::Thread::sleep (1);   // lets the read-ahead thread keep up in this fast loop
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms));
+        };
+        check ("A/B on: output is the reference at -6 dB (dBFS RMS)", run (200), -23.0 - 3.01 - 6.0, 0.3);
+        processor->listenReference.store (false);
+        check ("A/B off: output is the input again (dBFS RMS)", run (100), -9.03, 0.1);
+        processor.reset();
+        refFile.deleteFile();
+    }
+
+    // A/B on a mono bus: the reference is folded to mono (a left-only tone comes out 6 dB down)
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 6.0, [amp] (int64_t n, float& l, float& r) { l = (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)); r = 0.0f; });
+        auto processor = std::make_unique<FrequenSeeProcessor>();
+        processor->setPlayConfigDetails (1, 1, 48000.0, 480);
+        processor->prepareToPlay (48000.0, 480);
+        processor->referencePlayer.load (refFile);
+        processor->referenceGainDb.store (0.0f);
+        processor->listenReference.store (true);
+        juce::AudioBuffer<float> buffer (1, 480);
+        juce::MidiBuffer midi;
+        double rms = 0.0;
+        for (int b = 0; b < 200; ++b)
+        {
+            buffer.clear();
+            processor->processBlock (buffer, midi);
+            if (b >= 150)
+                rms += buffer.getRMSLevel (0, 0, 480) / 50.0;
+            juce::Thread::sleep (1);
+        }
+        check ("A/B on a mono bus: both sides folded in (dBFS RMS)", 20.0 * std::log10 (juce::jmax (1.0e-9, rms)), -23.0 - 3.01 - 6.02, 0.3);
+        processor.reset();
+        refFile.deleteFile();
+    }
+
+    // A/B follows the song position: tone for the first 3 s of the file, silence after
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 6.0, [amp] (int64_t n, float& l, float& r) { l = r = n < (int64_t) (3.0 * fs) ? (float) (amp * std::sin (twoPi * 997.0 * (double) n / fs)) : 0.0f; });
+        auto player = std::make_unique<af::ReferencePlayer>();
+        player->prepare (fs, 480);
+        player->load (refFile);
+        float l[480], r[480];
+        float* out[2] = { l, r };
+        auto levelAt = [&] (double startSeconds)
+        {
+            double rms = 0.0;
+            for (int b = 0; b < 60; ++b)
+            {
+                std::fill (l, l + 480, 0.0f);
+                std::fill (r, r + 480, 0.0f);
+                player->render (out, 480, 1.0f, 1.0f, startSeconds + b * 0.01);
+                if (b >= 40)
+                {
+                    double sum = 0.0;
+                    for (float v : l) sum += (double) v * v;
+                    rms += std::sqrt (sum / 480.0) / 20.0;
+                }
+                juce::Thread::sleep (2);
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms));
+        };
+        check ("A/B follows the song: at 1 s the tone plays (dBFS RMS)", levelAt (1.0), -26.0, 0.3);
+        check ("A/B follows the song: at 4 s it is silent (dBFS RMS)", juce::jmax (-100.0, levelAt (4.0)), -100.0, 1.0);
+        check ("A/B follows the song: at 7 s it has looped to 1 s (dBFS RMS)", levelAt (7.0), -26.0, 0.3);
+        player.reset();
+        refFile.deleteFile();
+    }
+
+    // a 50 ms reference: loops without gaps in both modes, and survives a sample-rate change
+    {
+        const auto refFile = juce::File::createTempFile (".wav");
+        writeWav (refFile, 0.05, [amp] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * 1000.0 * (double) n / fs)); });
+        auto player = std::make_unique<af::ReferencePlayer>();
+        player->prepare (fs, 480);
+        check ("short reference: opens", player->load (refFile) ? 1.0 : 0.0, 1.0, 0.0);
+        float l[480], r[480];
+        float* out[2] = { l, r };
+        auto level = [&] (double hostStart)
+        {
+            double rms = 0.0;
+            for (int b = 0; b < 80; ++b)
+            {
+                std::fill (l, l + 480, 0.0f);
+                std::fill (r, r + 480, 0.0f);
+                player->render (out, 480, 1.0f, 1.0f, hostStart < 0.0 ? -1.0 : hostStart + b * 0.01);
+                if (b >= 60)
+                {
+                    double sum = 0.0;
+                    for (float v : l) sum += (double) v * v;
+                    rms += std::sqrt (sum / 480.0) / 20.0;
+                }
+                juce::Thread::sleep (2);
+            }
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, rms));
+        };
+        check ("short reference: plays freely, looping (dBFS RMS)", level (-1.0), -26.0, 0.5);
+        check ("short reference: follows the song at 12.3 s (dBFS RMS)", level (12.3), -26.0, 0.5);
+        player->prepare (96000.0, 1024);
+        double rms = 0.0;
+        float l2[1024], r2[1024];
+        float* out2[2] = { l2, r2 };
+        for (int b = 0; b < 80; ++b)
+        {
+            std::fill (l2, l2 + 1024, 0.0f);
+            std::fill (r2, r2 + 1024, 0.0f);
+            player->render (out2, 1024, 1.0f, 1.0f, -1.0);
+            if (b >= 60)
+            {
+                double sum = 0.0;
+                for (float v : l2) sum += (double) v * v;
+                rms += std::sqrt (sum / 1024.0) / 20.0;
+            }
+            juce::Thread::sleep (2);
+        }
+        check ("short reference: after a change to 96 kHz (dBFS RMS)", 20.0 * std::log10 (juce::jmax (1.0e-9, rms)), -26.0, 0.5);
+        player.reset();
+        refFile.deleteFile();
+    }
 }
 
 /** A busy, deliberately "mix-like" test signal for the snapshot. */
@@ -602,6 +963,85 @@ bool renderSnapshot (const juce::StringArray& args)
             std::printf ("integrated %.1f LUFS, true peak %.1f dBTP, overs %u\n", processor.meter.integrated.load(),
                          processor.meter.truePeakMax.load(), processor.meter.overs.load());
         }
+        else if (scenario == 16)
+        {
+            // Checks, dynamics and tonal balance with a reference of the same mix but brighter
+            for (auto setting : { af::sShowChecks, af::sShowDynamics, af::sShowTonal })
+                processor.setSetting (setting, 1);
+            for (auto setting : { af::sShowSpectrogram, af::sShowWaveform, af::sShowField })
+                processor.setSetting (setting, 0);
+            processor.setSetting (af::sMeterScale, 2);   // K-14
+            auto& ws = view->getWorkspace();
+            ws.applySettings();
+            for (int b = 0; b < 1000; ++b)
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+            if (std::getenv ("FS_LOUDNESS_DIST") != nullptr)
+            {
+                ws.getDynamicsView().setShowLoudness (true);
+                ws.getDynamicsView().refresh();
+            }
+            const auto& a = ws.ui.assessment;
+            for (const auto& r : a.results)
+                std::printf ("check %-20s %-14s %d  %s\n", r.name.toRawUTF8(), r.value.toRawUTF8(), (int) r.status, r.advice.toRawUTF8());
+            std::printf ("%s\n", ws.fullReport().toRawUTF8());
+            std::printf ("tonal vs %s:", a.targetName.toRawUTF8());
+            for (float v : a.levels)
+                std::printf (" %+.1f", v);
+            std::printf ("\n");
+        }
+        else if (scenario == 17)
+        {
+            // Reference compare against a file of the same mix, brighter and narrower
+            const auto refFile = juce::File::createTempFile (".wav");
+            TestMix other;
+            other.bright = 2.5;
+            writeWav (refFile, 20.0, [&other] (int64_t, float& l, float& r)
+            {
+                other.next (l, r);
+                const float m = 0.5f * (l + r), sd = 0.5f * (l - r) * 0.4f;
+                l = m + sd; r = m - sd;
+            });
+            const auto analysis = af::analyseReferenceFile (refFile);
+            std::printf ("reference analysed: %s, %.1f LUFS\n", analysis.ok ? "ok" : analysis.error.toRawUTF8(), analysis.lufs);
+            auto& ws = view->getWorkspace();
+            ws.applyReference (analysis.db, "brighter mix.wav", analysis.lufs, refFile.getFullPathName(), &analysis.profile);
+            for (auto setting : { af::sShowCompare, af::sShowTonal, af::sShowChecks })
+                processor.setSetting (setting, 1);
+            for (auto setting : { af::sShowSpectrogram, af::sShowWaveform, af::sShowField })
+                processor.setSetting (setting, 0);
+            ws.applySettings();
+            for (int b = 0; b < 600; ++b)
+            {
+                for (int k = 0; k < 480; ++k)
+                    mix.next (buffer.getWritePointer (0)[k], buffer.getWritePointer (1)[k]);
+                processor.processBlock (buffer, midi);
+                view->advanceFrame (0.01f);
+            }
+            auto* compare = dynamic_cast<af::CompareView*> (&ws.panel (af::pCompare));
+            for (int row = 0; row < 3; ++row)
+            {
+                std::printf ("compare row %d:", row);
+                for (int b = 0; b < 6; ++b)
+                {
+                    float mine = 0, theirs = 0;
+                    if (compare->difference (row, b, mine, theirs))
+                        std::printf (" %+.1f", mine - theirs);
+                    else
+                        std::printf (" --");
+                }
+                std::printf ("\n");
+            }
+            std::printf ("A/B available: %s\n", ws.canListenToReference() ? "yes" : "no");
+            ws.toggleReferenceListen();
+            ws.setMonitor (af::Monitor::mono, 1);   // mono, bass solo
+            view->resized();
+            refFile.deleteFile();
+        }
         else if (scenario == 4)
         {
             processor.setSetting (af::sShowScope, 1);
@@ -694,6 +1134,7 @@ int main (int argc, char* argv[])
     runReferenceFileChecks();
     runLayoutPresetChecks();
     runStreamingChecks();
+    runDetailChecks();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

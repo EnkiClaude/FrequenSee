@@ -2,6 +2,9 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../dsp/SpectrumEngine.h"
+#include "../dsp/MasteringChecks.h"
+#include "../dsp/TonalBalance.h"
+#include "../dsp/Export.h"
 
 namespace af
 {
@@ -118,6 +121,7 @@ struct Ui
     float rangeDb    = 90.0f;
     float targetLufs = -14.0f;
     int   historySpan = 1;      // 1 min, 2 min, 5 min, whole song
+    int   meterScale = 0;       // level meters: true peak, K-20, K-14, K-12
 
     // Reference spectrum (stereo sum, untilted dBFS per display point; empty = none)
     std::vector<float> reference;
@@ -125,8 +129,29 @@ struct Ui
     bool  referenceMatched = false;
     juce::String referenceName;     // file name, or "captured"
     float referenceLufs = -120.0f;  // its integrated loudness, if known
+    juce::String referencePath;     // its file, for A/B listening; empty when captured
+    SpectrumEngine::BandProfile referenceProfile;   // its width and dynamics per broad band
+    bool  hasReferenceProfile = false;
     juce::String referenceStatus;   // "analysing ..." or an error, shown in the spectrum
     bool  referenceStatusIsError = false;
+
+    int checkProfile = checks::streaming;
+    int soloBand = -1;              // band soloed on the output by the monitor, or -1
+    int tonalTarget = 0;            // 0 = the reference if there is one, else Balanced; 1.. generic curves
+
+    /** The measurement judged as a whole, updated a few times a second. */
+    struct Assessment
+    {
+        tonal::Levels levels {}, target {}, tolerance {}, referenceLevels {};
+        SpectrumEngine::BandProfile profile;
+        bool hasProfile = false, hasReferenceLevels = false;
+        bool hasLevels = false, hasTarget = false, targetIsReference = false;
+        juce::String targetName;
+        checks::Input input;
+        std::vector<checks::Result> results;
+        std::vector<exporting::Moment> moments;   // overs, clips, phase problems, loudest part
+        int version = 0;            // bumped when anything shown changed
+    } assessment;
 };
 
 inline juce::Font uiFont (float height, bool bold = false)

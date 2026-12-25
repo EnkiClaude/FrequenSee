@@ -17,6 +17,8 @@ struct ReferenceAnalysis
     float lufs = LoudnessMeter::silence;
     float truePeak = LoudnessMeter::silence;
     double seconds = 0.0;
+    SpectrumEngine::BandProfile profile;   // width and dynamics of the six broad bands
+    bool hasProfile = false;
 };
 
 inline bool isReferenceFile (const juce::File& file)
@@ -93,6 +95,7 @@ inline ReferenceAnalysis analyseReferenceFile (const juce::File& file, std::func
     }
 
     result.ok = true;
+    result.hasProfile = engine->bandProfile (result.profile);
     result.lufs = meter->integrated.load();
     result.truePeak = meter->truePeakMax.load();
     result.seconds = (double) length / rate;

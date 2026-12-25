@@ -526,6 +526,10 @@ const PanelInfo& panelInfo (int index)
         { "Streaming", "STREAM",       sShowStreaming,   520, 280, 300, 170 },
         { "Goniometer", "GONIO",       sShowGonio,       360, 400, 180, 200 },
         { "Phase by frequency", "PHASE", sShowPhase,     620, 240, 260, 130 },
+        { "Mastering checks", "CHECK", sShowChecks,     560, 320, 260, 200 },
+        { "Dynamics", "DYN",           sShowDynamics,   560, 240, 260, 140 },
+        { "Tonal balance", "TONAL",    sShowTonal,      520, 260, 240, 150 },
+        { "Reference compare", "MATCH", sShowCompare,   560, 280, 280, 170 },
     };
     return infos[index];
 }
@@ -569,6 +573,9 @@ struct SharedReference
     std::vector<float> db;
     juce::String name;
     float lufs = -120.0f;
+    juce::String path;      // the file, when it came from one
+    SpectrumEngine::BandProfile profile;
+    bool hasProfile = false;
     uint32_t version = 0;   // 0: never set
 };
 
@@ -589,7 +596,8 @@ Workspace::Workspace (FrequenSeeProcessor& p)
       stats (ui, p.meter),
       vu (ui, p.meter),
       streaming (ui, p.meter, p.audition),
-      gonio (ui, p.meter)
+      gonio (ui, p.meter),
+      dynamics (ui, p.meter)
 {
     for (int i = 0; i < numPanels; ++i)
         panel (i).setLookAndFeel (&lookAndFeel);
@@ -603,6 +611,9 @@ Workspace::Workspace (FrequenSeeProcessor& p)
         shared.db = processor.reference;
         shared.name = processor.referenceName;
         shared.lufs = processor.referenceLufs;
+        shared.path = processor.referencePath;
+        shared.profile = processor.referenceProfile;
+        shared.hasProfile = processor.hasReferenceProfile;
         ++shared.version;
     }
     syncReference();
@@ -611,6 +622,15 @@ Workspace::Workspace (FrequenSeeProcessor& p)
     processor.fifo.discardAll();
 
     stats.onReset = [this] { resetMeasurement(); };
+    stats.onFullReport = [this] { return fullReport(); };
+    stats.onExport = [this] (int what) { exportFile (what); };
+    tonalView.onSoloBand = [this] (int band) { toggleBandSolo (band); };
+    compare.onSoloBand = [this] (int band) { toggleBandSolo (band); };
+    checks.onProfile = [this] (int profile)
+    {
+        processor.setSetting (sCheckProfile, profile);
+        applySettings();
+    };
 
     applySettings();
     processor.editorOpen.store (true);
@@ -632,16 +652,23 @@ bool Workspace::canCaptureReference() const
 void Workspace::captureReference()
 {
     std::vector<float> db ((size_t) SpectrumEngine::numPoints);
+    SpectrumEngine::BandProfile profile;
+    const bool hasProfile = ui.engine.bandProfile (profile);
     if (ui.engine.averageSpectrum (db.data()))
-        applyReference (std::move (db), "captured", processor.meter.integrated.load());
+        applyReference (std::move (db), "captured", processor.meter.integrated.load(), {}, hasProfile ? &profile : nullptr);
 }
 
-void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs)
+void Workspace::applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path,
+                                const SpectrumEngine::BandProfile* profile)
 {
     auto& shared = sharedReference();
     shared.db = std::move (db);
     shared.name = name;
     shared.lufs = lufs;
+    shared.path = path;
+    shared.hasProfile = profile != nullptr;
+    if (profile != nullptr)
+        shared.profile = *profile;
     ++shared.version;
     setReferenceStatus ({}, false);
     syncReference();
@@ -653,6 +680,8 @@ void Workspace::clearReference()
     shared.db.clear();
     shared.name = {};
     shared.lufs = -120.0f;
+    shared.path = {};
+    shared.hasProfile = false;
     ++shared.version;
     syncReference();
 }
@@ -670,10 +699,10 @@ public:
         if (threadShouldExit())
             return;
 
-        juce::MessageManager::callAsync ([weak = owner, result, name = file.getFileName()]
+        juce::MessageManager::callAsync ([weak = owner, result, f = file]
         {
             if (weak != nullptr)
-                weak->referenceLoaded (*result, name);
+                weak->referenceLoaded (*result, f);
         });
     }
 
@@ -692,8 +721,9 @@ void Workspace::loadReferenceFile (const juce::File& file)
     loader->startThread (juce::Thread::Priority::low);
 }
 
-void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::String& name)
+void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::File& file)
 {
+    const auto name = file.getFileName();
     if (loader != nullptr)
     {
         loader->stopThread (1000);   // already finished: this only joins it
@@ -701,7 +731,7 @@ void Workspace::referenceLoaded (const ReferenceAnalysis& result, const juce::St
     }
 
     if (result.ok)
-        applyReference (result.db, name, result.lufs);
+        applyReference (result.db, name, result.lufs, file.getFullPathName(), result.hasProfile ? &result.profile : nullptr);
     else
         setReferenceStatus ("could not use " + name + ": " + result.error, true);
 }
@@ -731,8 +761,10 @@ void Workspace::chooseReferenceFile()
 void Workspace::adoptRestoredReference()
 {
     std::vector<float> db;
-    juce::String name;
+    juce::String name, path;
     float lufs = -120.0f;
+    SpectrumEngine::BandProfile profile;
+    bool hasProfile = false;
     {
         const juce::ScopedLock lock (processor.stateLock);
         if (processor.reference.empty() || processor.reference == ui.reference)
@@ -740,8 +772,11 @@ void Workspace::adoptRestoredReference()
         db = processor.reference;
         name = processor.referenceName;
         lufs = processor.referenceLufs;
+        path = processor.referencePath;
+        profile = processor.referenceProfile;
+        hasProfile = processor.hasReferenceProfile;
     }
-    applyReference (std::move (db), name, lufs);
+    applyReference (std::move (db), name, lufs, path, hasProfile ? &profile : nullptr);
 }
 
 void Workspace::syncReference()
@@ -756,14 +791,283 @@ void Workspace::syncReference()
         processor.reference = shared.db;
         processor.referenceName = shared.name;
         processor.referenceLufs = shared.lufs;
+        processor.referencePath = shared.path;
+        processor.referenceProfile = shared.profile;
+        processor.hasReferenceProfile = shared.hasProfile;
     }
+    ui.referenceProfile = shared.profile;
+    ui.hasReferenceProfile = shared.hasProfile;
     ui.reference = shared.db;
     ui.referenceName = shared.name;
     ui.referenceLufs = shared.lufs;
+    if (ui.referencePath != shared.path)
+    {
+        // a different reference: stop listening to the old one
+        processor.listenReference.store (false);
+        processor.referencePlayer.clear();
+    }
+    ui.referencePath = shared.path;
     updateReferenceOffset();
     spectrum.repaint();
     if (editor != nullptr)
         editor->resized();   // updates the REF button
+}
+
+juce::String Workspace::fullReport() const
+{
+    juce::String r = stats.report();
+    const auto& m = processor.meter;
+    const float crest = m.samplePeakShort.load() > -100.0f && m.rmsShort.load() > -100.0f ? m.samplePeakShort.load() - m.rmsShort.load() : -1.0f;
+    const float psr = dynamics.medianPsr();
+    r << "Typical PSR      " << (psr >= 0.0f ? juce::String (psr, 1) + " dB" : juce::String ("--")) << "\n"
+      << "Crest (last 3 s) " << (crest >= 0.0f ? juce::String (crest, 1) + " dB" : juce::String ("--")) << "\n"
+      << "Measured         " << juce::String (ui.assessment.input.seconds, 1) << " s\n\n";
+
+    r << exporting::checksText (ui.assessment.results, ui.checkProfile);
+    if (! ui.assessment.moments.empty())
+        r << "\n" << exporting::momentsText (ui.assessment.moments);
+
+    const auto& a = ui.assessment;
+    if (a.hasLevels)
+    {
+        r << "\nTonal balance" << (a.hasTarget ? " against " + a.targetName : juce::String()) << " (dB)\n";
+        for (int b = 0; b < tonal::numBands; ++b)
+        {
+            const float d = a.levels[(size_t) b] - (a.hasTarget ? a.target[(size_t) b] : 0.0f);
+            r << "  " << juce::String (tonal::bands()[(size_t) b].name).paddedRight (' ', 10)
+              << (d >= 0.0f ? "+" : "") << juce::String (d, 1)
+              << (a.hasTarget && std::abs (d) > a.tolerance[(size_t) b] ? "  (outside the range)" : "") << "\n";
+        }
+    }
+    if (! ui.reference.empty())
+        r << "\nReference: " << ui.referenceName
+          << (ui.referenceLufs > -70.0f ? ", " + juce::String (ui.referenceLufs, 1) + " LUFS" : juce::String()) << "\n";
+    return r;
+}
+
+void Workspace::chooseSaveFile (const juce::String& title, const juce::String& name, const juce::String& pattern,
+                                std::function<void (const juce::File&)> write)
+{
+    static juce::File lastFolder;
+    const auto folder = lastFolder.isDirectory() ? lastFolder : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    chooser = std::make_unique<juce::FileChooser> (title, folder.getChildFile (name), pattern);
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [weak = juce::WeakReference<Workspace> (this), write = std::move (write)] (const juce::FileChooser& fc)
+                          {
+                              const auto file = fc.getResult();
+                              if (weak == nullptr || file == juce::File())
+                                  return;
+                              lastFolder = file.getParentDirectory();
+                              write (file);
+                          });
+}
+
+void Workspace::exportFile (int what)
+{
+    auto fail = [] (const juce::File& f)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "FrequenSee",
+                                                "Could not write " + f.getFullPathName());
+    };
+
+    if (what == 0)
+    {
+        const auto text = fullReport();
+        chooseSaveFile ("Export loudness report", exporting::defaultName ("report", ".txt"), "*.txt",
+                        [text, fail] (const juce::File& f) { if (! f.replaceWithText (text)) fail (f); });
+    }
+    else if (what == 1)
+    {
+        const auto csv = exporting::timelineCsv (processor.meter);
+        chooseSaveFile ("Export loudness timeline", exporting::defaultName ("loudness", ".csv"), "*.csv",
+                        [csv, fail] (const juce::File& f) { if (! f.replaceWithText (csv)) fail (f); });
+    }
+    else if (what == 3)
+    {
+        const auto csv = exporting::momentsCsv (exporting::findMoments (processor.meter));
+        chooseSaveFile ("Export moments", exporting::defaultName ("moments", ".csv"), "*.csv",
+                        [csv, fail] (const juce::File& f) { if (! f.replaceWithText (csv)) fail (f); });
+    }
+    else if (what == 2 && editor != nullptr)
+    {
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+        chooseSaveFile ("Save window snapshot", exporting::defaultName ("snapshot", ".png"), "*.png",
+                        [image, fail] (const juce::File& f)
+                        {
+                            f.deleteFile();
+                            juce::FileOutputStream stream (f);
+                            if (! stream.openedOk() || ! juce::PNGImageFormat().writeImageToStream (image, stream))
+                                fail (f);
+                        });
+    }
+}
+
+bool Workspace::canListenToReference() const
+{
+    return ui.referencePath.isNotEmpty() && juce::File (ui.referencePath).existsAsFile();
+}
+
+bool Workspace::isListeningToReference() const
+{
+    return processor.listenReference.load();
+}
+
+float Workspace::referencePlaybackGain() const
+{
+    const float i = processor.meter.integrated.load();
+    return ui.referenceMatched && i > -70.0f && ui.referenceLufs > -70.0f ? i - ui.referenceLufs : 0.0f;
+}
+
+void Workspace::toggleReferenceListen()
+{
+    if (processor.listenReference.load())
+    {
+        processor.listenReference.store (false);
+    }
+    else if (canListenToReference())
+    {
+        const juce::File file (ui.referencePath);
+        if (processor.referencePlayer.getFile() != file && ! processor.referencePlayer.load (file))
+        {
+            setReferenceStatus ("could not play " + file.getFileName(), true);
+            return;
+        }
+        processor.referenceGainDb.store (referencePlaybackGain());
+        processor.listenReference.store (true);
+    }
+    if (editor != nullptr)
+        editor->resized();
+}
+
+void Workspace::setMonitor (int mode, int band)
+{
+    processor.monitor.mode.store (juce::jlimit (0, Monitor::numModes - 1, mode));
+    processor.monitor.band.store (juce::jlimit (-1, SpectrumEngine::profileBands - 1, band));
+    ui.soloBand = processor.monitor.band.load();
+    tonalView.repaint();
+    compare.repaint();
+    if (editor != nullptr)
+        editor->resized();
+}
+
+void Workspace::toggleBandSolo (int band)
+{
+    setMonitor (processor.monitor.mode.load(), processor.monitor.band.load() == band ? -1 : band);
+}
+
+juce::String Workspace::monitorLabel() const
+{
+    static const char* modes[] = { "", "MONO", "SIDE", "LEFT", "RIGHT" };
+    const int mode = processor.monitor.mode.load(), band = processor.monitor.band.load();
+    juce::StringArray parts;
+    if (mode > 0)
+        parts.add (modes[mode]);
+    if (band >= 0)
+        parts.add (tonal::bands()[(size_t) band].shortName);
+    return parts.isEmpty() ? juce::String ("MONITOR") : parts.joinIntoString (" ");
+}
+
+void Workspace::showMonitorMenu (juce::Component& target)
+{
+    const int mode = processor.monitor.mode.load(), band = processor.monitor.band.load();
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeel);
+    menu.addSectionHeader ("Listen to");
+    for (int m = 0; m < Monitor::numModes; ++m)
+        menu.addItem (1 + m, Monitor::modeName (m), true, m == mode);
+    menu.addSectionHeader ("Solo a band");
+    menu.addItem (20, "Full range", true, band < 0);
+    for (int b = 0; b < tonal::numBands; ++b)
+    {
+        const auto& info = tonal::bands()[(size_t) b];
+        menu.addItem (21 + b, juce::String (info.name) + "  (" + formatFrequency (info.lo) + " - " + formatFrequency (info.hi) + ")", true, b == band);
+    }
+    menu.addSeparator();
+    menu.addItem (40, "Back to normal", processor.monitor.isActive());
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target).withMinimumWidth (220),
+                        [weak = juce::WeakReference<Workspace> (this), mode, band] (int result)
+                        {
+                            if (weak == nullptr || result <= 0)
+                                return;
+                            if (result <= Monitor::numModes) weak->setMonitor (result - 1, band);
+                            else if (result >= 20 && result < 20 + 1 + tonal::numBands) weak->setMonitor (mode, result - 21);
+                            else if (result == 40) weak->setMonitor (Monitor::stereo, -1);
+                        });
+}
+
+void Workspace::updateAssessment()
+{
+    auto& a = ui.assessment;
+    const auto& m = processor.meter;
+
+    // tonal balance against the reference or a generic curve
+    float mine[SpectrumEngine::numPoints];
+    a.hasLevels = ui.engine.averageSpectrum (mine) && tonal::fromSpectrum (mine, a.levels);
+    a.hasTarget = false;
+    a.targetIsReference = false;
+    if (ui.tonalTarget == 0 && ui.reference.size() == (size_t) SpectrumEngine::numPoints
+        && tonal::fromSpectrum (ui.reference.data(), a.target))
+    {
+        a.hasTarget = a.targetIsReference = true;
+        a.tolerance.fill (2.0f);
+        a.targetName = ui.referenceName == "captured" ? juce::String ("captured reference") : ui.referenceName.upToLastOccurrenceOf (".", false, false);
+        if (a.targetName.isEmpty())
+            a.targetName = "reference";
+    }
+    else
+    {
+        const auto& curve = tonal::genericTargets()[(size_t) juce::jlimit (0, 3, ui.tonalTarget - 1)];
+        a.target = curve.level;
+        a.tolerance = curve.tolerance;
+        a.targetName = curve.name;
+        a.hasTarget = true;
+    }
+
+    a.hasProfile = ui.engine.bandProfile (a.profile);
+    a.hasReferenceLevels = ui.reference.size() == (size_t) SpectrumEngine::numPoints
+                        && tonal::fromSpectrum (ui.reference.data(), a.referenceLevels);
+
+    auto& in = a.input;
+    const uint32_t hops = m.historyCount.load() - m.historyStart.load();
+    in.seconds = (float) hops * 0.1f;
+    in.integrated = m.integrated.load();
+    in.target = ui.targetLufs;
+    in.truePeak = m.truePeakMax.load();
+    in.samplePeak = m.samplePeakMax.load();
+    in.range = m.range.load();
+    in.clips = m.clips.load();
+    in.overs = m.overs.load();
+    in.correlation = m.correlationOverall.load();
+    in.correlationMin = m.correlationMin.load();
+    in.balance = m.balanceOverall.load();
+    in.dcOffset = m.dcOffset.load();
+    in.stereo = processor.getTotalNumInputChannels() > 1;
+    const auto low = LowEnd::from (ui.engine);
+    in.lowEnd = ! low.present ? -1 : (low.state == LowEnd::mono ? 0 : (low.state == LowEnd::wide ? 1 : 2));
+    in.lowHz = ui.engine.getLowEndFrequency();
+    in.tonalDeviation = -1.0f;
+    if (a.hasLevels && a.hasTarget)
+    {
+        int worst = -1;
+        in.tonalDeviation = tonal::deviation (a.levels, a.target, a.tolerance, worst);
+        in.tonalBand = worst >= 0 ? juce::String (tonal::bands()[(size_t) worst].name) : juce::String();
+        in.tonalTarget = a.targetIsReference ? "the reference" : "the " + a.targetName + " curve";
+        in.tonalIsReference = a.targetIsReference;
+    }
+
+    a.moments = exporting::findMoments (m);
+    auto results = checks::evaluate (in, ui.checkProfile);
+    bool changed = results.size() != a.results.size();
+    for (size_t i = 0; ! changed && i < results.size(); ++i)
+        changed = results[i].value != a.results[i].value || results[i].status != a.results[i].status
+               || results[i].advice != a.results[i].advice;
+    if (a.hasLevels)
+        changed = true;   // the average moves slowly; the views compare what they draw
+    a.results = std::move (results);
+    if (changed)
+        ++a.version;
 }
 
 void Workspace::updateReferenceOffset()
@@ -884,6 +1188,8 @@ void Workspace::showReferenceMenu (juce::Component& target)
     menu.addItem (5, "Load reference file...");
     menu.addItem (2, "Clear reference", hasReference());
     menu.addSeparator();
+    menu.addItem (6, canListenToReference() ? "Listen to the reference (A/B)" : "Listen to the reference (load a file first)",
+                  canListenToReference(), isListeningToReference());
     menu.addItem (3, "Match level to this track", true, processor.getSetting (sRefMatch) != 0);
     menu.addItem (4, "Restart this track's average");
 
@@ -896,6 +1202,7 @@ void Workspace::showReferenceMenu (juce::Component& target)
                             if (result == 2) weak->clearReference();
                             if (result == 4) weak->ui.engine.resetAverage();
                             if (result == 5) weak->chooseReferenceFile();
+                            if (result == 6) weak->toggleReferenceListen();
                             if (result == 3)
                             {
                                 weak->processor.setSetting (sRefMatch, weak->processor.getSetting (sRefMatch) != 0 ? 0 : 1);
@@ -910,6 +1217,8 @@ Workspace::~Workspace()
     // Never leave the output turned down with no window open to show it.
     processor.audition.on.store (false);
     processor.audition.service.store (-1);
+    processor.listenReference.store (false);
+    processor.monitor.resetToNormal();
     if (loader != nullptr)
         loader->stopThread (4000);
     if (&tooltipWindow->getLookAndFeel() == &lookAndFeel)
@@ -931,7 +1240,7 @@ Workspace::~Workspace()
 juce::Component& Workspace::panel (int index)
 {
     juce::Component* const panels[numPanels] = { &spectrum, &history, &field, &levels, &stats, &waveform, &scope, &spectrogram, &vu,
-                                                 &streaming, &gonio, &phase };
+                                                 &streaming, &gonio, &phase, &checks, &dynamics, &tonalView, &compare };
     return *panels[index];
 }
 
@@ -1027,6 +1336,10 @@ void Workspace::applySettings()
     ui.rangeDb = std::array<float, 3> { 60.0f, 90.0f, 120.0f }[(size_t) get (sRange)];
     ui.targetLufs = std::array<float, 6> { -9.0f, -14.0f, -16.0f, -23.0f, -24.0f, -11.0f }[(size_t) get (sTarget)];
     ui.referenceMatched = get (sRefMatch) != 0;
+    ui.checkProfile = get (sCheckProfile);
+    ui.meterScale = get (sMeterScale);
+    levels.repaint();
+    ui.tonalTarget = get (sTonalTarget);
     updateReferenceOffset();
 
     auto& e = ui.engine;
@@ -1144,6 +1457,12 @@ void Workspace::advanceFrame (float dt)
         stats.refresh();
         streaming.refresh();
         history.refresh();
+        updateAssessment();
+        processor.referenceGainDb.store (referencePlaybackGain());
+        checks.refresh();
+        tonalView.refresh();
+        compare.refresh();
+        dynamics.refresh();
         syncReference();   // picks up a capture made in another instance
 
         if (referenceStatusUntil > 0.0 && juce::Time::getMillisecondCounterHiRes() > referenceStatusUntil)
@@ -1160,8 +1479,8 @@ void Workspace::advanceFrame (float dt)
 namespace
 {
 // left to right in the header: the analysers, then the meters, then the numbers
-constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pGonio, pPhase,
-                                         pHistory, pVu, pLevels, pStats, pStreaming };
+constexpr int toggleOrder[numPanels] = { pSpectrum, pSpectrogram, pWaveform, pScope, pField, pGonio, pPhase, pTonal, pCompare,
+                                         pHistory, pVu, pLevels, pDynamics, pStats, pChecks, pStreaming };
 }
 
 /** Too narrow for a switch per panel: show one PANELS menu instead. */
@@ -1299,12 +1618,14 @@ FrequenSeeEditor::FrequenSeeEditor (FrequenSeeProcessor& p, af::Workspace& w)
     setOpaque (true);
     setLookAndFeel (&workspace.lookAndFeel);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
+    for (auto* c : std::initializer_list<juce::Component*> { &layoutButton, &monitorButton, &abButton, &refButton, &resetButton, &freezeButton, &settingsButton, &toggles, &overlay })
         addAndMakeVisible (c);
     addChildComponent (settingsPanel);
 
     resetButton.onClick = [this] { workspace.resetMeasurement(); };
     refButton.onClick = [this] { workspace.showReferenceMenu (refButton); };
+    abButton.onClick = [this] { workspace.toggleReferenceListen(); };
+    monitorButton.onClick = [this] { workspace.showMonitorMenu (monitorButton); };
     freezeButton.setActive (workspace.frozen);
     freezeButton.onClick = [this]
     {
@@ -1409,6 +1730,12 @@ void FrequenSeeEditor::filesDropped (const juce::StringArray& files, int, int)
 
 void FrequenSeeEditor::paintOverChildren (juce::Graphics& g)
 {
+    if (workspace.isListeningToReference() || processor.monitor.isActive())
+    {
+        // a strip across the top: what you hear is not this track
+        g.setColour (ui.theme.warn);
+        g.fillRect (getLocalBounds().removeFromTop (3));
+    }
     if (! dropHover)
         return;
 
@@ -1473,9 +1800,19 @@ void FrequenSeeEditor::resized()
     settingsButton.setBounds (header.removeFromRight (78));
     freezeButton.setBounds (header.removeFromRight (64));
     resetButton.setBounds (header.removeFromRight (56));
+    const bool canListen = workspace.canListenToReference(), listening = workspace.isListeningToReference();
+    abButton.setVisible (canListen || listening);
+    abButton.setBounds (abButton.isVisible() ? header.removeFromRight (52) : juce::Rectangle<int>());
+    abButton.setActive (listening);
+    abButton.setLabel (listening ? "B: REF" : "A/B");
     refButton.setBounds (header.removeFromRight (40));
+    const auto monitorText = workspace.monitorLabel();
+    monitorButton.setLabel (monitorText);
+    monitorButton.setActive (processor.monitor.isActive());
+    monitorButton.setBounds (header.removeFromRight (juce::jmax (70, monitorText.length() * 8 + 16)));
     layoutButton.setBounds (header.removeFromRight (62));
     refButton.setActive (workspace.hasReference());
+    repaint (getLocalBounds().removeFromTop (3));
     toggles.setBounds (header.withTrimmedLeft (150).withTrimmedRight (10));
 
     settingsPanel.setBounds (area.removeFromRight (settingsPanel.preferredWidth (area.getHeight() - 4)).withTrimmedBottom (4));
