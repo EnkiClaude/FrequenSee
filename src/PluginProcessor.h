@@ -5,6 +5,8 @@
 #include "dsp/SpectrumEngine.h"
 #include "dsp/WaveformHistory.h"
 #include "dsp/Audition.h"
+#include "dsp/ReferencePlayer.h"
+#include "dsp/Monitor.h"
 #include "Layout.h"
 
 namespace af
@@ -18,9 +20,10 @@ enum Setting
     sFft, sChannels, sSpeed, sSmooth, sTilt, sRange, sPeakHold, sRefMatch,
     sFieldStyle, sAutoRotate,
     sTarget, sResetOnPlay,
-    sWaveColour, sScopeTime, sVuRef, sLowFreq, sHistorySpan,
+    sWaveColour, sScopeTime, sVuRef, sMeterScale, sLowFreq, sHistorySpan, sCheckProfile, sTonalTarget,
     sShowSpectrum, sShowField, sShowWaveform, sShowScope, sShowSpectrogram, sShowVu,
     sShowHistory, sShowLevels, sShowStats, sShowStreaming, sShowGonio, sShowPhase,
+    sShowChecks, sShowDynamics, sShowTonal, sShowCompare,
     sPopTop,
     sCount
 };
@@ -81,6 +84,15 @@ public:
     af::WaveformHistory waveform;
     af::Audition audition;   // normalisation preview: never saved, off whenever no window is open
 
+    /** Level-matched A/B: while `listenReference` is on, the output crossfades
+        to the reference file at `referenceGainDb` (off whenever no window is open). */
+    af::ReferencePlayer referencePlayer;
+    std::atomic<bool> listenReference { false };
+    std::atomic<float> referenceGainDb { 0.0f };
+
+    /** Listening aids: mono, side, one channel, band solo (off whenever no window is open). */
+    af::Monitor monitor;
+
     std::atomic<bool> editorOpen { false };
     std::atomic<double> analysisRate { 48000.0 };
     std::atomic<int> stateVersion { 0 };   // bumped when a host restores state
@@ -101,10 +113,17 @@ public:
     std::vector<float> reference;
     juce::String referenceName;
     float referenceLufs = -120.0f;
+    juce::String referencePath;   // the file it came from, for A/B playback; empty when captured
+    af::SpectrumEngine::BandProfile referenceProfile;
+    bool hasReferenceProfile = false;
 
 private:
     void analyse (const juce::AudioBuffer<float>&) noexcept;
     juce::SmoothedValue<float> auditionGain { 1.0f };
+    juce::SmoothedValue<float> abMix { 0.0f };       // 0 = this track, 1 = the reference
+    juce::AudioBuffer<float> referenceScratch;
+    double currentRate = 48000.0;
+    void mixReference (juce::AudioBuffer<float>&) noexcept;
 
     std::array<std::atomic<int>, af::sCount> settings;
     bool wasPlaying = false;

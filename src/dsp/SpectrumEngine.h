@@ -196,6 +196,56 @@ public:
     {
         std::fill (std::begin (avgSum), std::end (avgSum), 0.0);
         avgFrames = 0;
+        for (auto& p : profile)
+            p = {};
+    }
+
+    //==============================================================================
+    /** Six broad bands (sub, bass, low mids, mids, presence, air), shared by
+        the tonal balance and the reference comparison. */
+    static constexpr int profileBands = 6;
+    static float profileEdge (int i) noexcept
+    {
+        static constexpr float edges[profileBands + 1] = { 20.0f, 60.0f, 250.0f, 800.0f, 2500.0f, 7000.0f, 20000.0f };
+        return edges[i];
+    }
+
+    /** Stereo width and dynamics of each broad band since resetAverage(). */
+    struct BandProfile
+    {
+        float width[profileBands] {};      // side share of the band's energy: 0 mono, 0.5 uncorrelated, 1 out of phase
+        float dynamics[profileBands] {};   // dB between the band's typical and loud moments (95th minus 50th percentile)
+    };
+
+    bool bandProfile (BandProfile& out) const noexcept
+    {
+        if (avgFrames < 60)
+            return false;
+        for (int b = 0; b < profileBands; ++b)
+        {
+            const auto& p = profile[(size_t) b];
+            const double total = p.l + p.r;
+            out.width[b] = total > 1.0e-12 ? (float) juce::jlimit (0.0, 1.0, (total - 2.0 * p.c) / (2.0 * total)) : 0.0f;
+
+            uint32_t count = 0;
+            for (auto n : p.hist)
+                count += n;
+            out.dynamics[b] = 0.0f;
+            if (count < 20)
+                continue;
+            uint32_t cum = 0;
+            float median = 0.0f, loud = 0.0f;
+            bool gotMedian = false;
+            for (int k = 0; k < profileHistBins; ++k)
+            {
+                cum += p.hist[(size_t) k];
+                const float db = (float) k * 0.5f + 0.25f;
+                if (! gotMedian && cum * 2 >= count) { median = db; gotMedian = true; }
+                if ((double) cum >= 0.95 * (double) count) { loud = db; break; }
+            }
+            out.dynamics[b] = loud - median;
+        }
+        return true;
     }
 
     float getTilt() const noexcept                 { return tilt; }
@@ -250,6 +300,12 @@ private:
             pointLo[i]  = juce::jlimit (1, (int) maxBin, (int) std::ceil (f / half * binsPerHz));
             pointHi[i]  = juce::jlimit (1, (int) maxBin, (int) std::floor (f * half * binsPerHz));
             pointTilt[i] = std::log2 (f / 1000.0f);
+        }
+
+        for (int b = 0; b < profileBands; ++b)
+        {
+            profBinLo[b] = juce::jlimit (1, (int) maxBin, (int) std::ceil (profileEdge (b) * binsPerHz));
+            profBinHi[b] = juce::jlimit (profBinLo[b], (int) maxBin, (int) std::ceil (profileEdge (b + 1) * binsPerHz) - 1);
         }
 
         lowBinHi = juce::jlimit (1, (int) maxBin, (int) std::floor (lowEndHz * binsPerHz));
@@ -361,6 +417,22 @@ private:
             for (int i = 0; i < numPoints; ++i)
                 avgSum[i] += sumPow[i];
             ++avgFrames;
+
+            // broad-band width and level distribution, for the reference comparison
+            for (int b = 0; b < profileBands; ++b)
+            {
+                float l = 0.0f, r = 0.0f, c = 0.0f;
+                for (int k = profBinLo[b]; k <= profBinHi[b]; ++k)
+                {
+                    l += pl[k];
+                    r += pr[k];
+                    c += cross[(size_t) k];
+                }
+                auto& p = profile[(size_t) b];
+                p.l += l; p.r += r; p.c += c;
+                const float db = 10.0f * std::log10 (0.5f * (l + r) + 1.0e-20f);   // dBFS, 0 .. -120
+                p.hist[(size_t) juce::jlimit (0, profileHistBins - 1, (int) ((db + 120.0f) * 2.0f))] += 1;
+            }
         }
 
         if (smoothHalf > 0)
@@ -533,6 +605,15 @@ private:
     float lowInL = 0.0f, lowInR = 0.0f, lowInC = 0.0f, lowL = 0.0f, lowR = 0.0f, lowC = 0.0f;
     float lowEndHz = 120.0f;
     int lowBinLo = 1, lowBinHi = 1;
+
+    static constexpr int profileHistBins = 260;   // 0.5 dB steps from -120 to +10 dBFS
+    struct Profile
+    {
+        double l = 0.0, r = 0.0, c = 0.0;
+        std::array<uint32_t, profileHistBins> hist {};
+    };
+    std::array<Profile, profileBands> profile {};
+    int profBinLo[profileBands] {}, profBinHi[profileBands] {};
 
     float idleTime = 1.0f;
     bool settled = true;

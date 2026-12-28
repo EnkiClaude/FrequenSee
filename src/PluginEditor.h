@@ -36,6 +36,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override   { if (contains (e.getPosition()) && onClick) onClick(); }
 
     void setActive (bool on)                            { active = on; repaint(); }
+    void setLabel (const juce::String& text)            { if (text != label) { label = text; repaint(); } }
 
     std::function<void()> onClick;
 
@@ -194,9 +195,29 @@ public:
     UserLayouts userLayouts;
 
     /** Makes `db` the session's reference (from a capture or a file). */
-    void applyReference (std::vector<float> db, const juce::String& name, float lufs);
+    void applyReference (std::vector<float> db, const juce::String& name, float lufs, const juce::String& path = {},
+                         const SpectrumEngine::BandProfile* profile = nullptr);
+
+    /** A/B: play the reference file instead of this track, matched in loudness. */
+    bool canListenToReference() const;
+    bool isListeningToReference() const;
+    void toggleReferenceListen();
+    float referencePlaybackGain() const;
+
+    /** Listening aids on the output: mono / side / one side, and band solo. */
+    void showMonitorMenu (juce::Component& target);
+    void setMonitor (int mode, int band);
+    void toggleBandSolo (int band);
+    juce::String monitorLabel() const;
     bool hasReference() const                           { return ! ui.reference.empty(); }
     void showReferenceMenu (juce::Component& target);
+
+    DynamicsView& getDynamicsView() noexcept   { return dynamics; }
+
+    /** The loudness report with dynamics, checks and tonal balance. */
+    juce::String fullReport() const;
+    /** Asks for a file and writes: 0 the report, 1 the loudness timeline (CSV), 2 a PNG of the window. */
+    void exportFile (int what);
 
     /** Advances all displays by `dt` seconds. Normally driven by the timer. */
     void advanceFrame (float dt);
@@ -217,9 +238,12 @@ private:
     void closePopout (int index);
     void syncReference();
     void adoptRestoredReference();
-    void referenceLoaded (const ReferenceAnalysis&, const juce::String& name);
+    void referenceLoaded (const ReferenceAnalysis&, const juce::File&);
     void setReferenceStatus (const juce::String&, bool isError);
     void updateReferenceOffset();
+    void updateAssessment();
+    void chooseSaveFile (const juce::String& title, const juce::String& name, const juce::String& pattern,
+                         std::function<void (const juce::File&)> write);
 
     FrequenSeeProcessor& processor;
     FrequenSeeEditor* editor = nullptr;
@@ -236,6 +260,10 @@ private:
     StreamingView streaming;
     GoniometerView gonio;
     PhaseBandsView phase { ui };
+    ChecksView checks { ui };
+    DynamicsView dynamics;
+    TonalView tonalView { ui };
+    CompareView compare { ui };
 
     std::array<std::unique_ptr<Window>, numPanels> windows;
 
@@ -314,6 +342,8 @@ private:
     af::Ui& ui;
 
     af::HeaderButton layoutButton { ui, "LAYOUT", af::help::layoutButton };
+    af::HeaderButton abButton { ui, "A/B", af::help::abButton };
+    af::HeaderButton monitorButton { ui, "MONITOR", af::help::monitorButton };
     af::HeaderButton refButton { ui, "REF", af::help::refButton }, resetButton { ui, "RESET", af::help::resetButton },
                      freezeButton { ui, "FREEZE", af::help::freezeButton }, settingsButton { ui, "SETTINGS", af::help::settingsBtn };
     af::PanelToggles toggles;

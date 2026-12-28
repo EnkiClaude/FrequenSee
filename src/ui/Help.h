@@ -16,8 +16,9 @@ inline const char* panel (int index)
         "and level. The faint line holds recent peaks. With a reference loaded (REF), the dashed line is "
         "its average spectrum and the amber line is this track's average, measured the same way.",
         // loudness history
-        "Loudness history: the last two minutes of short-term loudness (bold) and momentary "
-        "loudness (faint). The dashed line is your loudness target.",
+        "Loudness history: short-term loudness (bold) and momentary loudness (faint) over the span set in "
+        "Settings (up to the whole song). The dashed line is your loudness target. Short red ticks along the top "
+        "mark true peaks over -1 dBTP, tall ones clipping, and red along the bottom stretches out of phase.",
         // stereo field
         "Stereo field: one ridge per frequency band, bass at the front, air at the back. Left to "
         "right is where the band sits between the speakers, height is its level, a wide ridge is a "
@@ -27,7 +28,8 @@ inline const char* panel (int index)
         "Level meters: true (inter-sample) peak of the left and right channels. The line marks the "
         "highest peak since reset; the bars turn red above -1 dBTP.",
         // readouts
-        "Mastering readouts. Hover a number for what it means; click for the loudness report.",
+        "Mastering readouts. Hover a number for what it means; click to copy or export the loudness report, "
+        "the loudness timeline or the moments (CSV), save a snapshot of the window, or reset the measurement.",
         // waveform
         "Waveform: the last 17 seconds, coloured by what dominates: red for lows, green for mids, "
         "blue for highs, and blends in between.",
@@ -51,6 +53,24 @@ inline const char* panel (int index)
         // phase by frequency
         "Phase by frequency: correlation of each part of the spectrum. Up (+1) is mono, around 0 is wide, "
         "down (red) is out of phase. Bass should stay near +1; quiet bands are dimmed.",
+        // checks
+        "Mastering checks: a checklist of the measurement since reset, judged for what the track is for "
+        "(Check for, in Settings or by clicking the corner caption). Green passed, amber is worth a look, red "
+        "failed. Hover a row for what it checks and the limits used.",
+        // dynamics
+        "Dynamics: how much room the peaks have above the loudness. The histogram shows how often each PSR "
+        "(true peak of the last 3 s minus short-term loudness) occurred since reset; most of the bars to the "
+        "left means a dense, heavily limited track. Beside it: crest factor, PLR, sample peak, RMS, DC offset "
+        "and clipping.",
+        // tonal balance
+        "Tonal balance: the average spectrum since reset in six broad bands, against a target range (the "
+        "shaded boxes). With a reference loaded the target is the reference; otherwise a rough genre curve "
+        "chosen in Settings. Levels are relative, so loudness does not matter. Needs a few seconds of music.",
+        // reference compare
+        "Reference compare: this track against the reference in six broad bands. TONE is the level difference "
+        "(loudness matched), WIDTH the difference in stereo width (side share of the band), PUNCH the difference in "
+        "dynamics (how far the band's loud moments rise above its typical level). Zero means the same as the "
+        "reference. Measured since reset; load a reference file (REF or drop one on the window) to compare.",
     };
     return tips[index];
 }
@@ -70,7 +90,8 @@ inline const char* readout (int index)
         "is very consistent (typical of loud pop and EDM masters); 10 LU and above is dynamic.",
         "True peak: the highest peak since reset, including peaks that happen between samples after "
         "conversion. Keep it under -1 dBTP for streaming so encoding does not clip; the count shows "
-        "how many times it went over.",
+        "how many times it went over. With no overs it shows the headroom left to the ceiling of the "
+        "chosen check profile (-3 for a mix, -1 for streaming or broadcast, -0.3 for a loud master).",
         "PLR (peak to loudness ratio): true peak minus integrated loudness. A high value means punch "
         "and dynamics are left; a very low value (under about 8 dB) means heavy limiting.",
         "PSR (peak to short-term ratio): the same idea for the last 3 seconds, so you can see which "
@@ -112,6 +133,9 @@ inline const char* setting (const char* id)
         { "vuref",        "The digital level that reads 0 VU. -18 dBFS is the common studio standard." },
         { "historyspan",  "How much time the loudness history shows. Whole song shows everything since the last reset (up to 30 minutes), with the loudest section and any true-peak overs marked." },
         { "lowfreq",      "Upper edge of the low-end mono check. 120 Hz suits most music; use 80 Hz for wide sub-heavy styles, 150-200 Hz for club and vinyl masters." },
+        { "checkprofile", "What the mastering checks judge against: a mix going to mastering (headroom, no limiting), a streaming master (target loudness, -1 dBTP), a loud club master, or broadcast delivery (EBU R128, tight tolerances)." },
+        { "tonaltarget",  "Target for the tonal balance panel and check. A loaded reference is the best target; the genre curves are rough starting points." },
+        { "meterscale",   "Scale of the level meters. True peak shows inter-sample peaks in dBFS. K-20, K-14 and K-12 (Bob Katz's K-system) show average (RMS) level with 0 at -20, -14 or -12 dBFS and the peak as a thin line: aim to sit around 0 with peaks in the amber, rarely in the red. K-20 suits dynamic material, K-14 most pop and rock, K-12 broadcast and loud styles." },
         { "poptop",       "Keep popped-out panels above other windows, including your DAW." },
     };
     for (const auto& t : tips)
@@ -127,6 +151,8 @@ inline constexpr const char* moveHint     = "Drag here to move this panel; drop 
 inline constexpr const char* popOutHint   = "Pop this panel out into its own window. Close that window to put it back.";
 inline constexpr const char* resizeHint   = "Drag to resize.";
 inline constexpr const char* refButton    = "Reference spectrum: capture this track's average spectrum and compare against it in every FrequenSee in the session.";
+inline constexpr const char* abButton     = "A/B: switch between this track (A) and the reference file (B), played through the plugin at the same loudness when Match level is on. While the host plays, the reference follows the song position. The meters keep measuring this track; an amber strip along the top shows the reference is playing.";
+inline constexpr const char* monitorButton = "Monitor: listen to the output in mono, side only (what disappears in mono), left or right only, or solo one of the six bands of the tonal balance panel (you can also click a band there). Only the output changes, never the meters; an amber strip along the top shows it is on. Back to normal when you close the window.";
 inline constexpr const char* resetButton  = "Restart the loudness measurement, maxima, overs and the average spectrum.";
 inline constexpr const char* freezeButton = "Freeze the displays to study them. Loudness keeps measuring.";
 inline constexpr const char* settingsBtn  = "All settings: appearance, analysis, meters, panels.";
