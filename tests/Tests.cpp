@@ -1,9 +1,3 @@
-#include <sys/resource.h>
-#include <chrono>
-#include <thread>
-#include <map>
-#include <typeinfo>
-#include <functional>
 // DSP self-test and headless UI snapshot tool.
 //
 //   FrequenSeeTests                 run the meter checks
@@ -11,6 +5,20 @@
 //                                     also render the editor with a test mix
 #include "PluginEditor.h"
 #include "dsp/ReferenceAnalysis.h"
+
+#include <chrono>
+#include <functional>
+#include <map>
+#include <thread>
+#include <typeinfo>
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#else
+ #include <sys/resource.h>
+#endif
 
 namespace
 {
@@ -1231,9 +1239,17 @@ static void runLiveBenchmark (const juce::String& layoutName, int seconds)
 
     auto cpuSeconds = []
     {
+        // process CPU time, all threads
+       #if JUCE_WINDOWS
+        FILETIME created, exited, kernel, user;
+        GetProcessTimes (GetCurrentProcess(), &created, &exited, &kernel, &user);
+        auto seconds = [] (FILETIME t) { return (double) ((uint64_t (t.dwHighDateTime) << 32) | t.dwLowDateTime) * 1.0e-7; };
+        return seconds (kernel) + seconds (user);
+       #else
         rusage u {};
         getrusage (RUSAGE_SELF, &u);
         return (double) u.ru_utime.tv_sec + u.ru_utime.tv_usec * 1.0e-6 + (double) u.ru_stime.tv_sec + u.ru_stime.tv_usec * 1.0e-6;
+       #endif
     };
     juce::MessageManager::getInstance()->runDispatchLoopUntil (2000);   // warm up
     const double cpu0 = cpuSeconds();
