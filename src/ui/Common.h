@@ -150,7 +150,8 @@ struct Ui
         checks::Input input;
         std::vector<checks::Result> results;
         std::vector<exporting::Moment> moments;   // overs, clips, phase problems, loudest part
-        int version = 0;            // bumped when anything shown changed
+        int version = 0;            // bumped when a check's value, status or advice changed
+        int tonalVersion = 0;       // bumped when the tonal balance, reference or band profile would look different
     } assessment;
 };
 

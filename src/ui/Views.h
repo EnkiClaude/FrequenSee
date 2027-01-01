@@ -18,7 +18,7 @@ class SpectrumView final : public juce::Component
 public:
     explicit SpectrumView (Ui& u) : ui (u)      { setOpaque (true); }
 
-    void invalidate()                           { grid = {}; fillImage = {}; repaint(); }
+    void invalidate()                           { grid = {}; fillImage = {}; filled = {}; repaint(); }
 
     void resized() override                     { grid = {}; }
 
@@ -28,12 +28,35 @@ public:
         if (grid.isNull() || ! juce::approximatelyEqual (scale, gridScale))
             renderGrid (scale);
 
-        g.drawImage (grid, getLocalBounds().toFloat());
-
         const auto& t = ui.theme;
         const auto& e = ui.engine;
         const auto plot = plotArea();
         const bool two = e.hasSecondCurve();
+
+        // The filled style: the background with the fill already blended in is
+        // cached as a second opaque image, copied in below the curve, so no
+        // pixel is blended per frame.
+        fillComposited = false;
+        if (ui.style == 0 && plot.getWidth() > 4.0f && plot.getHeight() > 4.0f)
+        {
+            ensureFillImages (plot, two, scale);
+            buildCurve (fillEdge, plot, e.curveA, true);
+            fillEdge.lineTo (plot.getRight(), plot.getBottom());
+            fillEdge.lineTo (plot.getX(), plot.getBottom());
+            fillEdge.closeSubPath();
+
+            g.drawImage (grid, getLocalBounds().toFloat());   // a plain copy with a rectangle clip is the fastest draw
+            {
+                juce::Graphics::ScopedSaveState clip (g);
+                g.reduceClipRegion (fillEdge);
+                g.drawImage (filled, getLocalBounds().toFloat());
+            }
+            fillComposited = true;
+        }
+        else
+        {
+            g.drawImage (grid, getLocalBounds().toFloat());
+        }
 
         {
             juce::Graphics::ScopedSaveState clip (g);
@@ -179,10 +202,15 @@ private:
         return plot.getY() + plot.getHeight() * juce::jlimit (-0.05f, 1.05f, -db / ui.rangeDb);
     }
 
-    void buildCurve (juce::Path& p, juce::Rectangle<float> plot, const float* db) const
+    void buildCurve (juce::Path& p, juce::Rectangle<float> plot, const float* db, bool insidePlot = false) const
     {
         p.clear();
         const float dx = plot.getWidth() / (float) (SpectrumEngine::numPoints - 1);
+        auto yForDb = [&] (juce::Rectangle<float> r, float v)
+        {
+            const float y = this->yForDb (r, v);
+            return insidePlot ? juce::jlimit (r.getY(), r.getBottom(), y) : y;
+        };
         float px = plot.getX(), py = yForDb (plot, db[0]);
         p.startNewSubPath (px, py);
 
@@ -205,35 +233,15 @@ private:
         const auto& e = ui.engine;
         buildCurve (curve, plot, e.curveA);
 
-        if (ui.style == 0)
+        if (ui.style == 0 && ! fillComposited)
         {
+            // drawn without the cached composite (too small a plot): blend the fill
             juce::Path fill (curve);
             fill.lineTo (plot.getRight(), plot.getBottom() + 4.0f);
             fill.lineTo (plot.getX(), plot.getBottom() + 4.0f);
             fill.closeSubPath();
-
-            // The colour sweep and the fade towards the floor are baked into one
-            // cached image, so each frame costs a single clipped image draw
-            // instead of two gradient fills.
-            const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
-            const auto size = (plot.withHeight (plot.getHeight() + 4.0f).getSmallestIntegerContainer().toFloat() * scale).getSmallestIntegerContainer();
-            if (fillImage.isNull() || fillImage.getWidth() != size.getWidth() || fillImage.getHeight() != size.getHeight() || fillTwo != two)
-            {
-                fillTwo = two;
-                fillImage = juce::Image (juce::Image::ARGB, juce::jmax (1, size.getWidth()), juce::jmax (1, size.getHeight()), true);
-                juce::Graphics f (fillImage);
-                const float w = (float) fillImage.getWidth(), h = (float) fillImage.getHeight(), plotH = plot.getHeight() * scale;
-                if (two) f.setColour (t.a.withAlpha (0.20f));
-                else     f.setGradientFill (faded (juce::ColourGradient (t.a, 0.0f, 0.0f, t.b, w, 0.0f, false), 0.30f));
-                f.fillAll();
-                f.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plotH * 0.25f,
-                                                         t.panel.withAlpha (0.9f), 0.0f, plotH, false));
-                f.fillRect (0.0f, 0.0f, w, h);
-            }
-
-            juce::Graphics::ScopedSaveState clipToFill (g);
-            g.reduceClipRegion (fill);
-            g.drawImage (fillImage, plot.withHeight (plot.getHeight() + 4.0f).getSmallestIntegerContainer().toFloat());
+            g.setColour (two ? t.a.withAlpha (0.20f) : t.a.withAlpha (0.25f));
+            g.fillPath (fill);
         }
 
         if (two)
@@ -617,12 +625,46 @@ private:
         g.drawText (text, box, juce::Justification::centred, false);
     }
 
+    /** The fill colour (sweep and fade) as an image over the plot, and the
+        background with it blended in. Rebuilt only when the size, scale, theme
+        or the number of curves changes. */
+    void ensureFillImages (juce::Rectangle<float> plot, bool two, float scale)
+    {
+        const auto& t = ui.theme;
+        const auto fillArea = plot.withHeight (plot.getHeight() + 4.0f).getSmallestIntegerContainer();
+        const auto size = (fillArea.toFloat() * scale).getSmallestIntegerContainer();
+        if (! fillImage.isNull() && fillImage.getWidth() == size.getWidth() && fillImage.getHeight() == size.getHeight()
+            && fillTwo == two && ! filled.isNull() && filled.getBounds() == grid.getBounds())
+            return;
+
+        fillTwo = two;
+        fillImage = juce::Image (juce::Image::ARGB, juce::jmax (1, size.getWidth()), juce::jmax (1, size.getHeight()), true);
+        {
+            juce::Graphics f (fillImage);
+            const float w = (float) fillImage.getWidth(), h = (float) fillImage.getHeight(), plotH = plot.getHeight() * scale;
+            if (two) f.setColour (t.a.withAlpha (0.20f));
+            else     f.setGradientFill (faded (juce::ColourGradient (t.a, 0.0f, 0.0f, t.b, w, 0.0f, false), 0.30f));
+            f.fillAll();
+            f.setGradientFill (juce::ColourGradient (t.panel.withAlpha (0.0f), 0.0f, plotH * 0.25f,
+                                                     t.panel.withAlpha (0.9f), 0.0f, plotH, false));
+            f.fillRect (0.0f, 0.0f, w, h);
+        }
+
+        filled = grid.createCopy();
+        juce::Graphics f (filled);
+        f.addTransform (juce::AffineTransform::scale (scale));
+        f.reduceClipRegion (plot.toNearestInt());
+        f.drawImage (fillImage, fillArea.toFloat());
+    }
+
     void renderGrid (float scale)
     {
         gridScale = scale;
         const int w = juce::jmax (1, juce::roundToInt ((float) getWidth() * scale));
         const int h = juce::jmax (1, juce::roundToInt ((float) getHeight() * scale));
         grid = juce::Image (juce::Image::RGB, w, h, false);
+        filled = {};   // the composite is made from this background
+        fillImage = {};
 
         juce::Graphics g (grid);
         g.addTransform (juce::AffineTransform::scale (scale));
@@ -701,8 +743,9 @@ private:
     float gridScale = 0.0f;
     juce::Path curve, curveB;
     juce::Point<float> hover { -1.0f, -1.0f };
-    juce::Image fillImage;
-    bool fillTwo = false;
+    juce::Image fillImage, filled;   // the fill colour, and the background with it blended in
+    bool fillTwo = false, fillComposited = false;
+    juce::Path fillEdge;
 
 };
 
@@ -2101,7 +2144,9 @@ public:
         if (audition.on.load() && service >= 0 && i > -70.0f)
             audition.gainDb.store (streamingServices()[(size_t) service].gainFor (i, tp));
 
-        if (! juce::approximatelyEqual (i, shownI) || ! juce::approximatelyEqual (tp, shownTp) || service != shownService)
+        // shown to 0.1 dB: repaint only when that changes
+        auto tenths = [] (float v) { return juce::roundToInt (v * 10.0f); };
+        if (tenths (i) != tenths (shownI) || tenths (tp) != tenths (shownTp) || service != shownService)
         {
             shownI = i;
             shownTp = tp;
@@ -3256,7 +3301,7 @@ private:
               "Sample peak: the highest sample value since reset, in dBFS. Unlike true peak, it ignores peaks between samples." },
             { "RMS 3 S", formatLevel (shown.rms, -100.0f) + (shown.rms > -100.0f ? " dB" : ""), t.text,
               "RMS: unweighted average level of the last 3 seconds, in dBFS (a full-scale sine reads -3 dB)." },
-            { "DC OFFSET", dcPercent < 0.001f ? juce::String ("none") : juce::String (dcPercent, 3) + "%",
+            { "DC OFFSET", dcPercent < 0.001f ? juce::String ("none") : (dcPercent < 0.01f ? juce::String ("<0.01%") : juce::String (dcPercent, 2) + "%"),
               shown.dc > 0.01f ? t.hot : (shown.dc > 0.001f ? t.warn : t.text),
               "DC offset: how far the waveform's average sits from zero. Anything over 0.1% wastes headroom; a high-pass filter removes it." },
             { "CLIPS", shown.clips == 0 ? juce::String ("0") : juce::String ((int) shown.clips), shown.clips > 0 ? t.hot : t.text,
@@ -3305,9 +3350,9 @@ public:
 
     void refresh()
     {
-        if (ui.assessment.version != shownVersion)
+        if (ui.assessment.tonalVersion != shownVersion)
         {
-            shownVersion = ui.assessment.version;
+            shownVersion = ui.assessment.tonalVersion;
             repaint();
         }
     }
@@ -3445,9 +3490,9 @@ public:
 
     void refresh()
     {
-        if (ui.assessment.version != shownVersion)
+        if (ui.assessment.tonalVersion != shownVersion)
         {
-            shownVersion = ui.assessment.version;
+            shownVersion = ui.assessment.tonalVersion;
             repaint();
         }
     }

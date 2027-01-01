@@ -201,7 +201,7 @@ inline std::vector<Result> evaluate (const Input& in, int profile)
     {
         const float dcDb = in.dcOffset > 1.0e-7f ? 20.0f * std::log10 (in.dcOffset) : -140.0f;
         const Status st = dcDb < -60.0f ? pass : (dcDb < -40.0f ? warn : fail);
-        add ("DC offset", dcDb < -100.0f ? juce::String ("none") : juce::String (in.dcOffset * 100.0f, 3) + "%", st,
+        add ("DC offset", dcDb < -100.0f ? juce::String ("none") : (in.dcOffset * 100.0f < 0.01f ? juce::String ("under 0.01%") : juce::String (in.dcOffset * 100.0f, 2) + "%"), st,
              st == pass ? "the waveform is centred" : "the waveform is off centre: add a high-pass at 5 to 20 Hz");
     }
 

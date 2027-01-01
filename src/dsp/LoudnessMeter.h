@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_dsp/juce_dsp.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -65,7 +67,11 @@ public:
                 const float* x = in[ch] + pos;
                 auto& s = chan[(size_t) ch];
 
-                const float pk = truePeak (s, x, chunk);
+                // Every use of the true peak is a running maximum (this block for this
+                // channel, this 100 ms hop for both), so samples that cannot beat both
+                // need not be interpolated at all.
+                const float beat = std::min (std::max (hopPeak, chunkPeak), blockPeak[ch]);
+                const float pk = truePeak (s, x, chunk, beat);
                 chunkPeak = std::max (chunkPeak, pk);
                 blockPeak[ch] = std::max (blockPeak[ch], pk);
                 subEnergy += kWeightedEnergy (s, x, chunk);
@@ -224,6 +230,12 @@ public:
     /** True-peak oversampling factor in use (for tests). */
     int getOversampling() const noexcept           { return oversample; }
 
+    /** Tests turn this off to compare against interpolating every sample. */
+    bool skipQuietGroups = true;
+
+    /** The largest gain of the true-peak interpolator (for tests). */
+    float getTruePeakGain() const noexcept         { return tpGain; }
+
     // Loudness history, one entry per 100 ms. `historyCount` only ever grows;
     // entry i lives at index (i % historySize).
     std::array<std::atomic<float>, historySize> historyM {};
@@ -331,37 +343,86 @@ private:
             for (int j = 0; j < tpTaps; ++j)
                 tpCoef[p][j] = (float) (c[j] / sum);
         }
+
+        // the same coefficients tap by tap, phases side by side (unused lanes stay 0)
+        for (int j = 0; j < tpTaps; ++j)
+            for (int p = 0; p < maxOver; ++p)
+                tpLanes[j][p] = p > 0 && p < oversample ? tpCoef[p][j] : 0.0f;
+
+        // the most any phase can amplify: the sum of its coefficients' magnitudes
+        // (phase 0, the sample itself, is 1), with a margin for float rounding
+        tpGain = 1.0f;
+        for (int p = 1; p < oversample; ++p)
+        {
+            float g = 0.0f;
+            for (int j = 0; j < tpTaps; ++j)
+                g += std::abs (tpCoef[p][j]);
+            tpGain = std::max (tpGain, g);
+        }
+        tpGain *= 1.0001f;
     }
 
-    float truePeak (Channel& s, const float* x, int n) const noexcept
+    /** The highest true peak of `x`, or anything not above `floor` where nothing
+        in it could beat `floor`. Works through groups of samples: the
+        interpolator cannot output more than tpGain times the largest input its
+        taps see, so a group whose inputs are all small enough is only stored
+        for the next one. The result is exact; most groups in music are skipped. */
+    float truePeak (Channel& s, const float* x, int n, float floor) const noexcept
     {
         float pk = 0.0f;
         int w = s.histPos;
+        for (int start = 0; start < n; start += tpGroup)
+        {
+            const int end = std::min (n, start + tpGroup);
+            float reach = 0.0f;
+            for (int j = 0; j < tpTaps; ++j)   // the inputs before this group that its taps still see
+                reach = std::max (reach, std::abs (s.hist[w + j]));
+            for (int i = start; i < end; ++i)
+                reach = std::max (reach, std::abs (x[i]));
+
+            if (skipQuietGroups && reach * tpGain <= std::max (floor, pk))
+            {
+                for (int i = start; i < end; ++i)
+                {
+                    w = (w == 0 ? tpTaps - 1 : w - 1);
+                    s.hist[w] = s.hist[w + tpTaps] = x[i];
+                }
+                continue;
+            }
+            w = interpolatePeaks (s, x + start, end - start, w, pk);
+        }
+        s.histPos = w;
+        return pk;
+    }
+
+    int interpolatePeaks (Channel& s, const float* x, int n, int w, float& pk) const noexcept
+    {
         for (int i = 0; i < n; ++i)
         {
             w = (w == 0 ? tpTaps - 1 : w - 1);
             s.hist[w] = s.hist[w + tpTaps] = x[i];
             const float* win = s.hist + w;   // win[j] = x[i - j]
 
-            float m = std::abs (x[i]);   // phase 0: the sample itself
-            for (int p = 1; p < oversample; ++p)
+            // All phases at once: the coefficients are stored tap by tap with the
+            // phases side by side, so each tap is one multiply-add across eight
+            // lanes, which the compiler turns into a single vector instruction.
+            using Vec = juce::dsp::SIMDRegister<float>;
+            static_assert (maxOver == 2 * Vec::SIMDNumElements || maxOver == Vec::SIMDNumElements);
+            Vec lo (0.0f), hi (0.0f);
+            for (int j = 0; j < tpTaps; ++j)
             {
-                // four independent sums, so the multiply-adds can overlap
-                const float* c = tpCoef[p];
-                float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-                for (int j = 0; j < tpTaps; j += 4)
-                {
-                    a0 += c[j]     * win[j];
-                    a1 += c[j + 1] * win[j + 1];
-                    a2 += c[j + 2] * win[j + 2];
-                    a3 += c[j + 3] * win[j + 3];
-                }
-                m = std::max (m, std::abs ((a0 + a1) + (a2 + a3)));
+                const Vec v = Vec::expand (win[j]);
+                lo += Vec::fromRawArray (tpLanes[j]) * v;
+                if constexpr (maxOver > Vec::SIMDNumElements)
+                    hi += Vec::fromRawArray (tpLanes[j] + Vec::SIMDNumElements) * v;
             }
+            const Vec peaks = Vec::max (Vec::abs (lo), Vec::abs (hi));
+            float m = std::abs (x[i]);   // phase 0: the sample itself (lane 0 is unused)
+            for (size_t p = 0; p < Vec::SIMDNumElements; ++p)
+                m = std::max (m, peaks.get (p));
             pk = std::max (pk, m);
         }
-        s.histPos = w;
-        return pk;
+        return w;
     }
 
     double kWeightedEnergy (Channel& s, const float* x, int n) const noexcept
@@ -619,9 +680,12 @@ private:
 
     double sampleRate = 48000.0;
     int numCh = 2, subSize = 480, oversample = 8;
+    float tpGain = 2.0f;                 // set by designTruePeak
+    static constexpr int tpGroup = 32;   // samples checked together before interpolating
 
     Biquad shelf, highpass;
     alignas (32) float tpCoef[maxOver][tpTaps] = {};   // [phase][tap]
+    alignas (32) float tpLanes[tpTaps][maxOver] = {};  // [tap][phase], for the vector loop
     std::array<Channel, 2> chan;
 
     std::array<double, numSubs> subs {};

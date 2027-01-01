@@ -1,3 +1,9 @@
+#include <sys/resource.h>
+#include <chrono>
+#include <thread>
+#include <map>
+#include <typeinfo>
+#include <functional>
 // DSP self-test and headless UI snapshot tool.
 //
 //   FrequenSeeTests                 run the meter checks
@@ -212,6 +218,7 @@ void runAuditChecks()
 
 void runDetailChecks()
 {
+
     auto sineGen = [] (double hz, double amp) { return [=] (int64_t n, float& l, float& r) { l = r = (float) (amp * std::sin (twoPi * hz * (double) n / fs)); }; };
     {   // a sine: sample peak = amplitude, RMS 3 dB lower, crest 3 dB, no clips, no DC
         auto meterOnHeap = std::make_unique<af::LoudnessMeter>(); auto& m = *meterOnHeap; m.prepare (fs, 2); int64_t n = 0;
@@ -770,6 +777,51 @@ struct TestMix
     }
 };
 
+static void runTruePeakSkipCheck()
+{
+    {   // true peak: skipping groups that cannot beat the running peaks changes nothing
+        for (double rate : { 44100.0, 48000.0, 96000.0 })
+        {
+            auto fastMeter = std::make_unique<af::LoudnessMeter>(), fullMeter = std::make_unique<af::LoudnessMeter>();
+            fastMeter->prepare (rate, 2);
+            fullMeter->prepare (rate, 2);
+            fullMeter->skipQuietGroups = false;
+            TestMix mix;
+            juce::Random rng (7);
+            std::vector<float> l (1000), r (1000);
+            int mismatches = 0;
+            for (int b = 0; b < (int) (rate * 20.0 / 700.0); ++b)
+            {
+                const int n = 1 + rng.nextInt (999);   // odd block sizes too
+                for (int i = 0; i < n; ++i)
+                {
+                    mix.next (l[(size_t) i], r[(size_t) i]);
+                    if (b % 37 == 0 && i < 64)   // bursts with inter-sample peaks near Nyquist
+                    {
+                        const float v = 0.98f * (float) std::sin (3.14159265 * 0.5 * (i + 0.5));
+                        l[(size_t) i] = v;
+                        r[(size_t) i] = -v;
+                    }
+                }
+                const float* in[2] = { l.data(), r.data() };
+                fastMeter->process (in, 2, n);
+                fullMeter->process (in, 2, n);
+                for (int ch = 0; ch < 2; ++ch)
+                    mismatches += fastMeter->peakDb[ch].load() != fullMeter->peakDb[ch].load() ? 1 : 0;
+            }
+            const auto hops = fullMeter->historyCount.load();
+            for (uint32_t h = 0; h < hops; ++h)
+                mismatches += fastMeter->historyP[h % af::LoudnessMeter::historySize].load() != fullMeter->historyP[h % af::LoudnessMeter::historySize].load() ? 1 : 0;
+            mismatches += fastMeter->truePeakMax.load() != fullMeter->truePeakMax.load() ? 1 : 0;
+            mismatches += fastMeter->overs.load() != fullMeter->overs.load() ? 1 : 0;
+            check (("true peak with skipping is identical at " + juce::String ((int) rate) + " Hz (mismatches)").toRawUTF8(), mismatches, 0.0, 0.0);
+        }
+        auto meterForGain = std::make_unique<af::LoudnessMeter>();
+        meterForGain->prepare (48000.0, 2);
+        std::printf ("true-peak interpolator gain %.4f\n", meterForGain->getTruePeakGain());
+    }
+}
+
 bool renderSnapshot (const juce::StringArray& args)
 {
     FrequenSeeProcessor processor;
@@ -1125,9 +1177,283 @@ bool renderSnapshot (const juce::StringArray& args)
 }
 }
 
+/** Performance measurement: `FrequenSeeTests bench`. Audio-thread cost with the
+    editor closed and open, UI analysis per frame at 60 fps, and painting the
+    whole window, for the default layout and for every panel at once. */
+/** The real thing: the editor in a window with the message loop running, audio
+    fed at real-time pace from another thread, and the process's CPU time. */
+static void runLiveBenchmark (const juce::String& layoutName, int seconds)
+{
+    const double rate = 48000.0;
+    constexpr int block = 512;
+    FrequenSeeProcessor processor;
+    processor.setPlayConfigDetails (2, 2, rate, block);
+    processor.prepareToPlay (rate, block);
+    processor.setSetting (af::sFps, std::getenv ("FS_FPS30") != nullptr ? 0 : 1);
+    std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+    auto* view = dynamic_cast<FrequenSeeEditor*> (editor.get());
+    view->setSize (1600, 1000);
+    for (const auto& preset : af::builtInLayouts())
+        if (preset.name == layoutName)
+            view->getWorkspace().applyLayout (preset);
+    view->addToDesktop (juce::ComponentPeer::windowHasTitleBar);
+    view->setVisible (true);
+
+    std::atomic<bool> stop { false };
+    std::atomic<juce::int64> audioTicks { 0 };
+    // the test signal is generated up front, so only the plugin's own work is measured
+    juce::AudioBuffer<float> song (2, (int) rate * 8);
+    {
+        TestMix mix;
+        for (int i = 0; i < song.getNumSamples(); ++i)
+            mix.next (song.getWritePointer (0)[i], song.getWritePointer (1)[i]);
+    }
+    std::thread audio ([&]
+    {
+        juce::AudioBuffer<float> buffer (2, block);
+        juce::MidiBuffer midi;
+        int pos = 0;
+        auto next = std::chrono::steady_clock::now();
+        while (! stop.load())
+        {
+            if (pos + block > song.getNumSamples())
+                pos = 0;
+            for (int ch = 0; ch < 2; ++ch)
+                buffer.copyFrom (ch, 0, song, ch, pos, block);
+            pos += block;
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            processor.processBlock (buffer, midi);
+            audioTicks += juce::Time::getHighResolutionTicks() - t0;
+            next += std::chrono::microseconds ((int) (block / rate * 1.0e6));
+            std::this_thread::sleep_until (next);
+        }
+    });
+
+    auto cpuSeconds = []
+    {
+        rusage u {};
+        getrusage (RUSAGE_SELF, &u);
+        return (double) u.ru_utime.tv_sec + u.ru_utime.tv_usec * 1.0e-6 + (double) u.ru_stime.tv_sec + u.ru_stime.tv_usec * 1.0e-6;
+    };
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (2000);   // warm up
+    const double cpu0 = cpuSeconds();
+    const auto audio0 = audioTicks.load();
+    const double wall0 = juce::Time::getMillisecondCounterHiRes();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (seconds * 1000);
+    const double wall = (juce::Time::getMillisecondCounterHiRes() - wall0) * 0.001;
+    const double cpu = cpuSeconds() - cpu0;
+    const double audioCpu = juce::Time::highResolutionTicksToSeconds (audioTicks.load() - audio0);
+    stop.store (true);
+    audio.join();
+    std::printf ("BENCH live %-12s whole process %5.1f%% of one core (audio thread %.2f%%, the rest is UI and painting)\n",
+                 layoutName.toRawUTF8(), cpu / wall * 100.0, audioCpu / wall * 100.0);
+    view->removeFromDesktop();
+}
+
+/** Deterministic paint cost for profiling under callgrind:
+    `paintbench <layout> <seconds>` feeds audio and paints the whole window at 30 fps. */
+static void runPaintBench (const juce::String& layoutName, double seconds)
+{
+    const double rate = 48000.0;
+    constexpr int block = 512;
+    FrequenSeeProcessor processor;
+    processor.setPlayConfigDetails (2, 2, rate, block);
+    processor.prepareToPlay (rate, block);
+    std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+    auto* view = dynamic_cast<FrequenSeeEditor*> (editor.get());
+    view->setSize (1600, 1000);
+    for (const auto& preset : af::builtInLayouts())
+        if (preset.name == layoutName)
+            view->getWorkspace().applyLayout (preset);
+    view->resized();
+
+    TestMix mix;
+    juce::AudioBuffer<float> buffer (2, block);
+    juce::MidiBuffer midi;
+    juce::Image canvas (juce::Image::ARGB, 1600, 1000, true);
+    double t = 0.0, nextFrame = 0.0;
+    int frames = 0;
+    while (t < seconds)
+    {
+        for (int i = 0; i < block; ++i)
+            mix.next (buffer.getWritePointer (0)[i], buffer.getWritePointer (1)[i]);
+        processor.processBlock (buffer, midi);
+        t += block / rate;
+        while (nextFrame <= t)
+        {
+            nextFrame += 1.0 / 30.0;
+            view->advanceFrame (1.0f / 30.0f);
+            if (t > 1.0)
+            {
+                juce::Graphics g (canvas);
+                view->paintEntireComponent (g, true);
+                ++frames;
+            }
+        }
+    }
+    std::printf ("PAINTBENCH %s %d frames\n", layoutName.toRawUTF8(), frames);
+}
+
+static void runBenchmarks()
+{
+    auto usPer = [] (juce::int64 ticks, int n) { return juce::Time::highResolutionTicksToSeconds (ticks) * 1.0e6 / n; };
+    constexpr int block = 512;
+    const double rate = 48000.0;
+
+    {   // audio only, no editor
+        FrequenSeeProcessor processor;
+        processor.setPlayConfigDetails (2, 2, rate, block);
+        processor.prepareToPlay (rate, block);
+        TestMix mix;
+        juce::AudioBuffer<float> buffer (2, block);
+        juce::MidiBuffer midi;
+        juce::int64 ticks = 0;
+        const int blocks = (int) (30.0 * rate / block);
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < block; ++i)
+                mix.next (buffer.getWritePointer (0)[i], buffer.getWritePointer (1)[i]);
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            processor.processBlock (buffer, midi);
+            ticks += juce::Time::getHighResolutionTicks() - t0;
+        }
+        const double us = usPer (ticks, blocks);
+        std::printf ("BENCH audio, editor closed:  %6.1f us per %d-sample block  (%.2f%% of real time)\n", us, block, us / (block / rate * 1.0e6) * 100.0);
+    }
+
+    for (int layout = 0; layout < 2; ++layout)
+    {
+        FrequenSeeProcessor processor;
+        processor.setPlayConfigDetails (2, 2, rate, block);
+        processor.prepareToPlay (rate, block);
+        processor.setSetting (af::sFps, 1);   // 60 fps
+        std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+        auto* view = dynamic_cast<FrequenSeeEditor*> (editor.get());
+        view->setSize (1600, 1000);
+        if (layout == 1)
+            for (const auto& preset : af::builtInLayouts())
+                if (preset.name == "Everything")
+                    view->getWorkspace().applyLayout (preset);
+        view->resized();
+
+        TestMix mix;
+        juce::AudioBuffer<float> buffer (2, block);
+        juce::MidiBuffer midi;
+        juce::Image canvas (juce::Image::ARGB, 1600, 1000, true);
+        juce::int64 audioTicks = 0, frameTicks = 0, paintTicks = 0, editorTicks = 0;
+        const bool perPanel = layout == 1 && std::getenv ("FS_BENCH_PANELS") != nullptr;
+        struct Slot { juce::Image image; juce::int64 ticks = 0; };
+        std::map<juce::Component*, Slot> panelTimes;
+        int blocks = 0, frames = 0;
+        double audioTime = 0.0, nextFrame = 0.0;
+        while (audioTime < 20.0)
+        {
+            for (int i = 0; i < block; ++i)
+                mix.next (buffer.getWritePointer (0)[i], buffer.getWritePointer (1)[i]);
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            processor.processBlock (buffer, midi);
+            audioTicks += juce::Time::getHighResolutionTicks() - t0;
+            ++blocks;
+            audioTime += block / rate;
+            while (nextFrame <= audioTime)
+            {
+                nextFrame += 1.0 / 60.0;
+                const auto t1 = juce::Time::getHighResolutionTicks();
+                view->advanceFrame (1.0f / 60.0f);
+                const auto t2 = juce::Time::getHighResolutionTicks();
+                frameTicks += t2 - t1;
+                if (audioTime > 2.0)   // paint once the displays have filled
+                {
+                    if (perPanel)
+                    {
+                        // each visible panel on its own, with fresh data every frame
+                        int k = 0;
+                        for (auto* child : view->getChildren())
+                        {
+                            if (! child->isVisible() || child->getWidth() < 2 || child->getHeight() < 2)
+                                continue;
+                            auto& slot = panelTimes[child];
+                            if (slot.image.isNull())
+                                slot.image = juce::Image (juce::Image::ARGB, child->getWidth(), child->getHeight(), true);
+                            const auto a = juce::Time::getHighResolutionTicks();
+                            {
+                                juce::Graphics g (slot.image);
+                                child->paintEntireComponent (g, true);
+                            }
+                            slot.ticks += juce::Time::getHighResolutionTicks() - a;
+                            ++k;
+                        }
+                        const auto a = juce::Time::getHighResolutionTicks();
+                        {
+                            juce::Graphics g (canvas);
+                            view->paint (g);
+                        }
+                        editorTicks += juce::Time::getHighResolutionTicks() - a;
+                    }
+                    else
+                    {
+                        juce::Graphics g (canvas);
+                        view->paintEntireComponent (g, true);
+                    }
+                    paintTicks += juce::Time::getHighResolutionTicks() - t2;
+                    ++frames;
+                }
+            }
+        }
+        for (auto& [c, slot] : panelTimes)
+            std::printf ("BENCH   %-32s %4dx%-4d %6.2f ms per frame\n", typeid (*c).name(), c->getWidth(), c->getHeight(), usPer (slot.ticks, frames) / 1000.0);
+        if (perPanel)
+            std::printf ("BENCH   editor background                         %6.2f ms per frame\n", usPer (editorTicks, frames) / 1000.0);
+        const char* name = layout == 0 ? "default layout" : "every panel   ";
+        const double us = usPer (audioTicks, blocks);
+        std::printf ("BENCH audio, editor open:    %6.1f us per block  (%.2f%% of real time)\n", us, us / (block / rate * 1.0e6) * 100.0);
+        std::printf ("BENCH %s  ui analysis %6.0f us per frame, painting %6.2f ms per frame (1600x1000)\n",
+                     name, usPer (frameTicks, (int) (20.0 * 60.0)), usPer (paintTicks, frames) / 1000.0);
+    }
+}
+
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 2 && juce::String (argv[1]) == "audiobench")
+    {
+        // audio thread only, for instruction counts under callgrind
+        FrequenSeeProcessor processor;
+        processor.setPlayConfigDetails (2, 2, 48000.0, 512);
+        processor.prepareToPlay (48000.0, 512);
+        juce::AudioBuffer<float> song (2, 48000 * 4);
+        TestMix mix;
+        for (int i = 0; i < song.getNumSamples(); ++i)
+            mix.next (song.getWritePointer (0)[i], song.getWritePointer (1)[i]);
+        juce::AudioBuffer<float> buffer (2, 512);
+        juce::MidiBuffer midi;
+        const int blocks = (int) (juce::String (argv[2]).getDoubleValue() * 48000.0 / 512.0);
+        for (int b = 0, pos = 0; b < blocks; ++b, pos += 512)
+        {
+            if (pos + 512 > song.getNumSamples())
+                pos = 0;
+            for (int ch = 0; ch < 2; ++ch)
+                buffer.copyFrom (ch, 0, song, ch, pos, 512);
+            processor.processBlock (buffer, midi);
+        }
+        return 0;
+    }
+    if (argc > 3 && juce::String (argv[1]) == "paintbench")
+    {
+        runPaintBench (argv[2], juce::String (argv[3]).getDoubleValue());
+        return 0;
+    }
+    if (argc > 1 && juce::String (argv[1]) == "live")
+    {
+        for (auto name : { "Minimal", "Default", "Everything" })
+            runLiveBenchmark (name, argc > 2 ? juce::String (argv[2]).getIntValue() : 10);
+        return 0;
+    }
+    if (argc > 1 && juce::String (argv[1]) == "bench")
+    {
+        runBenchmarks();
+        return 0;
+    }
     runMeterChecks();
     runAuditChecks();
     runLowEndChecks();
@@ -1135,6 +1461,7 @@ int main (int argc, char* argv[])
     runLayoutPresetChecks();
     runStreamingChecks();
     runDetailChecks();
+    runTruePeakSkipCheck();
 
     juce::StringArray args;
     for (int i = 1; i < argc; ++i)

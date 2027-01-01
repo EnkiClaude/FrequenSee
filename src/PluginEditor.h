@@ -204,6 +204,9 @@ public:
     void toggleReferenceListen();
     float referencePlaybackGain() const;
 
+    /** What the assessment panels would draw, at the precision they show it. */
+    juce::String fingerprintOfAssessment() const;
+
     /** Listening aids on the output: mono / side / one side, and band solo. */
     void showMonitorMenu (juce::Component& target);
     void setMonitor (int mode, int band);
@@ -223,6 +226,8 @@ public:
     void advanceFrame (float dt);
 
     Ui ui;
+    juce::String shownAssessment;   // what the tonal panels last drew
+    bool assessmentDue = true;      // update the assessment at the next slow tick, not in up to half a second
     LookAndFeel lookAndFeel;
     bool frozen = false;
 

@@ -808,6 +808,7 @@ void Workspace::syncReference()
     }
     ui.referencePath = shared.path;
     updateReferenceOffset();
+    assessmentDue = true;
     spectrum.repaint();
     if (editor != nullptr)
         editor->resized();   // updates the REF button
@@ -997,6 +998,26 @@ void Workspace::showMonitorMenu (juce::Component& target)
                         });
 }
 
+juce::String Workspace::fingerprintOfAssessment() const
+{
+    const auto& a = ui.assessment;
+    juce::String f;
+    f.preallocateBytes (512);
+    f << (int) a.hasLevels << (int) a.hasTarget << (int) a.targetIsReference << (int) a.hasProfile << (int) a.hasReferenceLevels
+      << a.targetName << "|";
+    auto add = [&f] (float v, float step) { f << juce::roundToInt (v / step) << ","; };
+    for (size_t b = 0; b < (size_t) tonal::numBands; ++b)
+    {
+        add (a.levels[b], 0.1f);
+        add (a.target[b], 0.1f);
+        add (a.tolerance[b], 0.1f);
+        add (a.referenceLevels[b], 0.1f);
+        add (a.profile.width[b], 0.01f);
+        add (a.profile.dynamics[b], 0.1f);
+    }
+    return f;
+}
+
 void Workspace::updateAssessment()
 {
     auto& a = ui.assessment;
@@ -1063,11 +1084,19 @@ void Workspace::updateAssessment()
     for (size_t i = 0; ! changed && i < results.size(); ++i)
         changed = results[i].value != a.results[i].value || results[i].status != a.results[i].status
                || results[i].advice != a.results[i].advice;
-    if (a.hasLevels)
-        changed = true;   // the average moves slowly; the views compare what they draw
     a.results = std::move (results);
+
+    // The panels repaint only when their version moves, so move it only when
+    // something would look different: the checks' text, and the tonal values at
+    // the 0.1 dB (or 1%) they are shown with.
     if (changed)
         ++a.version;
+    const auto shown = fingerprintOfAssessment();
+    if (shown != shownAssessment)
+    {
+        shownAssessment = shown;
+        ++a.tonalVersion;
+    }
 }
 
 void Workspace::updateReferenceOffset()
@@ -1336,6 +1365,7 @@ void Workspace::applySettings()
     ui.rangeDb = std::array<float, 3> { 60.0f, 90.0f, 120.0f }[(size_t) get (sRange)];
     ui.targetLufs = std::array<float, 6> { -9.0f, -14.0f, -16.0f, -23.0f, -24.0f, -11.0f }[(size_t) get (sTarget)];
     ui.referenceMatched = get (sRefMatch) != 0;
+    assessmentDue = true;   // a new profile or target shows at the next tick
     ui.checkProfile = get (sCheckProfile);
     ui.meterScale = get (sMeterScale);
     levels.repaint();
@@ -1457,11 +1487,16 @@ void Workspace::advanceFrame (float dt)
         stats.refresh();
         streaming.refresh();
         history.refresh();
-        updateAssessment();
+        // checks, tonal balance and compare describe the whole song so far: twice a second is plenty
+        if (assessmentDue || frame % (slowDivider * 5) == 0)
+        {
+            assessmentDue = false;
+            updateAssessment();
+            checks.refresh();
+            tonalView.refresh();
+            compare.refresh();
+        }
         processor.referenceGainDb.store (referencePlaybackGain());
-        checks.refresh();
-        tonalView.refresh();
-        compare.refresh();
         dynamics.refresh();
         syncReference();   // picks up a capture made in another instance
 
