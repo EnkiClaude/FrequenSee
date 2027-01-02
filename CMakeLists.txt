@@ -61,10 +61,9 @@ set(AF_DEFINITIONS
     JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
-    JUCE_REPORT_APP_USAGE=0
-    JUCE_MODAL_LOOPS_PERMITTED=0)
+    JUCE_REPORT_APP_USAGE=0)
 
-target_compile_definitions(FrequenSee PUBLIC ${AF_DEFINITIONS})
+target_compile_definitions(FrequenSee PUBLIC ${AF_DEFINITIONS} JUCE_MODAL_LOOPS_PERMITTED=0)
 
 target_link_libraries(FrequenSee
     PRIVATE
@@ -79,7 +78,8 @@ if(AF_BUILD_TESTS)
     juce_add_console_app(FrequenSeeTests PRODUCT_NAME "FrequenSeeTests")
     target_sources(FrequenSeeTests PRIVATE ${AF_SOURCES} tests/Tests.cpp)
     target_include_directories(FrequenSeeTests PRIVATE src)
-    target_compile_definitions(FrequenSeeTests PRIVATE ${AF_DEFINITIONS} AF_TEST_BUILD=1)
+    target_compile_definitions(FrequenSeeTests PRIVATE ${AF_DEFINITIONS} AF_TEST_BUILD=1
+        JUCE_MODAL_LOOPS_PERMITTED=1)   # the live benchmark runs the message loop itself
     target_link_libraries(FrequenSeeTests PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
